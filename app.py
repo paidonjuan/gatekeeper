@@ -137,25 +137,25 @@ def _cruce_suaf(datos_carpeta, estado_lote=None):
 
 
 def _registrar_firmantes(cruce, carpeta=None, usuario=None, auditoria_id=None):
-    """Guarda en el registro permanente quién firmó cada factura (clave: N° de devengado de SUAF).
-    Solo se registra si hay un único firmante legible y la factura figura en un único devengado."""
-    n = 0
+    """Guarda en el registro permanente quién firmó cada factura (clave: comprobante + CUIT).
+    Se registra aunque la factura todavía no figure en SUAF: el devengado se busca al emitir
+    cada reporte, en el SUAF vigente."""
     try:
-        for item in cruce:
-            conf = item.get('conformantes') or []
-            devs = (item.get('suaf') or {}).get('devengados') or []
-            if len(conf) != 1 or len(devs) != 1 or not conf[0].get('nombre'):
-                continue
-            c = conf[0]
-            if registro_firmantes.registrar(
-                    devs[0]['nro_devengado'], c['nombre'], c.get('cargo'), c.get('cuil'),
-                    c.get('fecha_firma'), item.get('nro_comprobante'), item.get('cuit'),
-                    item.get('razon_social'), item.get('archivo'), carpeta, item.get('estado_lote'),
-                    item.get('monto'), usuario=usuario, auditoria_id=auditoria_id):
-                n += 1
+        return registro_firmantes.registrar_cruce(cruce, carpeta, usuario, auditoria_id)
     except Exception as e:
         logger.error(f"Error registrando firmantes: {e}", exc_info=True)
-    return n
+        return 0
+
+
+def _refrescar_cruce(cruce):
+    """Vuelve a buscar cada factura en el SUAF vigente (para reportes emitidos después de
+    auditar: si la factura apareció en un SUAF posterior, ahora figura)."""
+    for item in cruce or []:
+        try:
+            item['suaf'] = almacen_suaf.buscar_comprobante(item.get('nro_comprobante'), item.get('cuit'))
+        except Exception as e:
+            logger.error(f"Error refrescando cruce SUAF: {e}", exc_info=True)
+    return cruce
 
 
 def _hoja_cruce_suaf(wb, grupos):
@@ -505,27 +505,43 @@ VENTANA_DIAS = 30
 def _detalle_30_dias(hoy):
     """
     Filas de detalle para la ventana de 30 días (hoy-29 .. hoy, ambos inclusive) según
-    FECHA_CONFORMACION del reporte SUAF vigente. El firmante sale del registro permanente.
+    FECHA_CONFORMACION del reporte SUAF vigente. El firmante sale del registro permanente
+    (por factura); el devengado se busca ahora, en el SUAF vigente.
+    Las facturas que todavía no figuran en SUAF se listan (sin computar) si se firmaron dentro
+    de la ventana, para que se vea qué está pendiente.
     Devuelve (detalle, info) con info = datos de la ventana y del reporte.
     """
     desde = hoy - timedelta(days=VENTANA_DIAS - 1)
     meta = almacen_suaf.meta_reporte()
-    entradas = registro_firmantes.entradas()
-    detalle, fuera = [], 0
+    entradas = registro_firmantes.entradas()        # la auditoría más nueva primero
+    detalle, fuera, vistos = [], 0, set()
+    sin_dev = {'nro_devengado': '', 'importe_total': None, 'importe_por_objeto': []}
     for e in entradas:
         firmante = {'nombre': e['firmante'], 'cuil': e.get('cuil'), 'cargo': e.get('cargo')}
-        dev = almacen_suaf.buscar_devengado(e['nro_devengado']) if meta else None
-        if dev is None:
-            detalle.append(_fila_detalle(firmante, '', e.get('carpeta'), e.get('archivo'),
-                                         e.get('nro_comprobante'), {'nro_devengado': e['nro_devengado'],
-                                                                    'importe_total': None, 'importe_por_objeto': []},
-                                         None, False,
-                                         'No figura en el reporte SUAF cargado (o su estado ya no es válido)'))
+        args = (firmante, '', e.get('carpeta'), e.get('archivo'), e.get('nro_comprobante'))
+        cruce = almacen_suaf.buscar_comprobante(e.get('nro_comprobante'), e.get('cuit')) if meta else {}
+        devs = cruce.get('devengados') or []
+        if len(devs) != 1:
+            f_firma = parsear_fecha(e.get('fecha_firma')) or parsear_fecha(
+                datetime.fromisoformat(e['fecha_auditoria']).strftime('%d/%m/%Y') if e.get('fecha_auditoria') else None)
+            if f_firma and not (desde <= f_firma <= hoy):
+                fuera += 1
+                continue
+            if not meta:
+                motivo = 'Reporte SUAF no cargado'
+            elif devs:
+                motivo = 'Figura en varios devengados: revisar'
+            else:
+                motivo = 'Todavía no figura en el reporte SUAF cargado'
+            detalle.append(_fila_detalle(*args, sin_dev, e.get('monto_factura'), False, motivo))
             continue
+        dev = devs[0]
+        if dev['nro_devengado'] in vistos:      # misma factura registrada dos veces
+            continue
+        vistos.add(dev['nro_devengado'])
         fechas = sorted(f for f in (parsear_fecha(x) for x in dev.get('fechas_conformacion') or []) if f)
         if not fechas:
-            detalle.append(_fila_detalle(firmante, '', e.get('carpeta'), e.get('archivo'),
-                                         e.get('nro_comprobante'), dev, None, False,
+            detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), False,
                                          'Sin fecha de conformación en SUAF'))
             continue
         fecha = fechas[-1]
@@ -540,8 +556,7 @@ def _detalle_30_dias(hoy):
             computa = False
         if len(fechas) > 1:
             motivo = (motivo + '; ' if motivo else '') + 'Varias fechas de conformación: se usó la última'
-        detalle.append(_fila_detalle(firmante, '', e.get('carpeta'), e.get('archivo'),
-                                     e.get('nro_comprobante'), dev, e.get('monto_factura'), computa, motivo, fecha))
+        detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), computa, motivo, fecha))
     info = {
         'hoy': hoy, 'desde': desde, 'fuera_de_ventana': fuera, 'registrados': len(entradas),
         'reporte_cargado': bool(meta),
@@ -607,7 +622,7 @@ def _hoja_30_dias(wb, hoy=None):
         if not info['reporte_es_de_hoy']:
             ws['A4'] = "ATENCIÓN: el reporte SUAF cargado no es de hoy; puede faltar lo conformado en los últimos días."
             ws['A4'].font = aviso
-    ws['A5'] = (f"Solo incluye facturas auditadas alguna vez en Gatekeeper ({info['registrados']} devengados registrados; "
+    ws['A5'] = (f"Solo incluye facturas auditadas alguna vez en Gatekeeper ({info['registrados']} facturas con firmante registrado; "
                 f"{info['fuera_de_ventana']} fuera de la ventana). Corrección manual: columna ¿Computa? del detalle.")
     ws['A5'].font = nota
     _escribir_consumo(ws, 7, detalle, False, periodo)
@@ -1083,8 +1098,9 @@ def exportar_excel(session_id):
     datos = _leer_auditoria(session_id, 'individual')
     if not datos:
         return jsonify({'error': 'No se encontró esa auditoría'}), 404
+    # El cruce con SUAF se rehace con el reporte vigente (no con el del día de la auditoría).
     fp = generar_excel_individual(datos['datos_extraidos'], datos['estado_final'], session_id,
-                                  datos.get('cruce_suaf'))
+                                  _refrescar_cruce(datos.get('cruce_suaf')))
     return send_file(fp, as_attachment=True,
                      download_name=f'auditoria_gatekeeper_{session_id}.xlsx',
                      mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -1095,6 +1111,8 @@ def exportar_excel_lotes(session_id):
     datos = _leer_auditoria(session_id, 'lotes')
     if not datos:
         return jsonify({'error': 'No se encontró esa auditoría'}), 404
+    for r in datos['resultados']:
+        _refrescar_cruce(r.get('cruce_suaf'))   # cruce con el SUAF vigente
     fp = generar_excel_consolidado(datos['resultados'], session_id)
     return send_file(fp, as_attachment=True,
                      download_name=f'auditoria_consolidada_{session_id}.xlsx',
@@ -1183,6 +1201,10 @@ def estado_suaf():
 db.crear_tablas()
 logger.info("Base de datos: %s", db.descripcion())
 almacen_suaf.sincronizar(forzar=True)
+try:
+    registro_firmantes.migrar()     # una sola vez: registro por factura + recuperar historial
+except Exception as _e:
+    logger.error(f"No se pudo migrar el registro de firmantes: {_e}", exc_info=True)
 
 
 if __name__ == '__main__':

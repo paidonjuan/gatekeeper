@@ -99,6 +99,35 @@ firmantes = Table(
     Column('auditoria_id', Text),
 )
 
+# Registro de firmantes por FACTURA (clave: comprobante + CUIT). Reemplaza a 'firmantes':
+# el devengado se busca en el SUAF vigente al emitir cada reporte.
+facturas_firmadas = Table(
+    'facturas_firmadas', metadata,
+    Column('clave', String(80), primary_key=True),
+    Column('nro_comprobante', Text),
+    Column('cuit', Text),
+    Column('firmante', Text, nullable=False),
+    Column('cargo', Text),
+    Column('cuil', Text),
+    Column('fecha_firma', Text),
+    Column('proveedor', Text),
+    Column('archivo', Text),
+    Column('carpeta', Text),
+    Column('estado_lote', Text),
+    Column('monto_factura', Float),
+    Column('computa', Boolean, nullable=False, default=False),
+    Column('fecha_auditoria', DateTime, nullable=False, default=datetime.now, index=True),
+    Column('usuario', Text),
+    Column('auditoria_id', Text),
+)
+
+# Marcas de mantenimiento (por ejemplo, migraciones ya hechas).
+sistema = Table(
+    'sistema', metadata,
+    Column('clave', String(80), primary_key=True),
+    Column('valor', Text),
+)
+
 # Reportes SUAF cargados (se conservan los datos de cada carga; las filas, solo del vigente).
 suaf_reportes = Table(
     'suaf_reportes', metadata,

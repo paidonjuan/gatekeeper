@@ -15,9 +15,6 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime
-
-from sqlalchemy import select
 
 import db
 from registro import registro_firmantes
@@ -27,25 +24,15 @@ from suaf import almacen_suaf, ErrorSuaf
 def importar_registro(ruta, usuario):
     with open(ruta, encoding='utf-8') as f:
         entradas = json.load(f).get('entradas', {})
-    with db.engine.connect() as cx:
-        existentes = {r.nro_devengado: r.fecha_auditoria for r in cx.execute(
-            select(db.firmantes.c.nro_devengado, db.firmantes.c.fecha_auditoria))}
     nuevos = salteados = 0
     for dev, e in entradas.items():
-        try:
-            fecha = datetime.fromisoformat(e.get('fecha_auditoria'))
-        except (TypeError, ValueError):
-            fecha = None
-        previa = existentes.get(dev)
-        if previa and fecha and previa >= fecha:
-            salteados += 1
-            continue
         ok = registro_firmantes.registrar(
-            dev, e.get('firmante'), e.get('cargo'), e.get('cuil'), e.get('fecha_firma'),
-            e.get('nro_comprobante'), e.get('cuit'), e.get('proveedor'), e.get('archivo'),
-            e.get('carpeta'), e.get('estado_lote'), e.get('monto_factura'),
-            usuario=usuario, fecha_auditoria=fecha)
+            e.get('nro_comprobante'), e.get('cuit'), e.get('firmante'), e.get('cargo'), e.get('cuil'),
+            e.get('fecha_firma'), e.get('proveedor'), e.get('archivo'), e.get('carpeta'),
+            e.get('estado_lote'), e.get('monto_factura'), usuario=usuario,
+            fecha_auditoria=e.get('fecha_auditoria'))
         nuevos += ok
+        salteados += not ok
     print(f'Registro de firmantes: {nuevos} importados, {salteados} ya estaban (más nuevos) en la base.')
 
 
