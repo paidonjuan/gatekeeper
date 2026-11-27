@@ -1,0 +1,154 @@
+"""
+Base de datos compartida del Gatekeeper.
+
+- En producción (Render) se conecta a Supabase (PostgreSQL) con la variable DATABASE_URL.
+- Sin DATABASE_URL usa un archivo SQLite local (gatekeeper_local.db), útil para probar.
+
+Todos los usuarios leen y escriben la misma base: por eso el registro de firmantes y el
+consumo de los últimos 30 días suman lo que audita todo el equipo.
+"""
+
+import json
+import os
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text,
+    create_engine,
+)
+
+_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _url_base():
+    url = os.environ.get('DATABASE_URL', '').strip()
+    if not url:
+        return 'sqlite:///' + os.path.join(_DIR, 'gatekeeper_local.db').replace('\\', '/')
+    # Supabase entrega "postgresql://..." o "postgres://...": se usa el driver psycopg 3.
+    if url.startswith('postgres://'):
+        url = 'postgresql://' + url[len('postgres://'):]
+    if url.startswith('postgresql://'):
+        url = 'postgresql+psycopg://' + url[len('postgresql://'):]
+    # Algunas redes bloquean el puerto 5432 del pooler de Supabase: se usa el 6543
+    # (modo "transaction"), que funciona desde cualquier lado, incluido Render.
+    url = url.replace('pooler.supabase.com:5432/', 'pooler.supabase.com:6543/')
+    return url
+
+
+URL = _url_base()
+ES_SQLITE = URL.startswith('sqlite')
+
+engine = create_engine(
+    URL,
+    pool_pre_ping=True,          # Supabase corta conexiones inactivas: se verifican antes de usarlas
+    pool_recycle=300,
+    # SQLite: varios hilos. PostgreSQL por el pooler en modo "transaction": sin sentencias
+    # preparadas (el pooler puede pasar cada consulta por una conexión distinta).
+    connect_args=({'check_same_thread': False} if ES_SQLITE else {'prepare_threshold': None}),
+)
+
+metadata = MetaData()
+
+usuarios = Table(
+    'usuarios', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('usuario', String(60), nullable=False, unique=True),
+    Column('nombre', String(120), nullable=False, default=''),
+    Column('clave_hash', String(255), nullable=False),
+    Column('es_admin', Boolean, nullable=False, default=False),
+    Column('activo', Boolean, nullable=False, default=True),
+    Column('creado', DateTime, nullable=False, default=datetime.now),
+    Column('ultimo_ingreso', DateTime),
+)
+
+# Cada auditoría (individual o lote). 'resultado' guarda lo necesario para volver a
+# generar el Excel en cualquier momento.
+auditorias = Table(
+    'auditorias', metadata,
+    Column('id', String(16), primary_key=True),
+    Column('usuario', Text, nullable=False, index=True),
+    Column('modo', Text, nullable=False),
+    Column('estado', Text, nullable=False),
+    Column('resumen', Text),
+    Column('proveedor', Text),
+    Column('monto', Float),
+    Column('nro_duee', Text),
+    Column('fecha', DateTime, nullable=False, default=datetime.now, index=True),
+    Column('detalle_lote', Text),
+    Column('resultado', Text, nullable=False),
+)
+
+# Registro permanente: quién conformó cada factura, por N° de devengado de SUAF.
+firmantes = Table(
+    'firmantes', metadata,
+    Column('nro_devengado', String(30), primary_key=True),
+    Column('firmante', Text, nullable=False),
+    Column('cargo', Text),
+    Column('cuil', Text),
+    Column('fecha_firma', Text),
+    Column('nro_comprobante', Text),
+    Column('cuit', Text),
+    Column('proveedor', Text),
+    Column('archivo', Text),
+    Column('carpeta', Text),
+    Column('estado_lote', Text),
+    Column('monto_factura', Float),
+    Column('computa', Boolean, nullable=False, default=False),
+    Column('fecha_auditoria', DateTime, nullable=False, default=datetime.now),
+    Column('usuario', Text),
+    Column('auditoria_id', Text),
+)
+
+# Reportes SUAF cargados (se conservan los datos de cada carga; las filas, solo del vigente).
+suaf_reportes = Table(
+    'suaf_reportes', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('nombre_original', String(300)),
+    Column('fecha_carga', DateTime, nullable=False, default=datetime.now),
+    Column('usuario', String(60)),
+    Column('meta', Text, nullable=False),
+    Column('vigente', Boolean, nullable=False, default=False, index=True),
+)
+
+# Filas del reporte SUAF vigente, solo con las columnas que usa el sistema.
+suaf_filas = Table(
+    'suaf_filas', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('reporte_id', Integer, ForeignKey('suaf_reportes.id', ondelete='CASCADE'),
+           nullable=False, index=True),
+    Column('analizada', Boolean, nullable=False),
+    Column('devengado', Text),
+    Column('comprobante', Text),
+    Column('cuit', Text),
+    Column('estado', Text),
+    Column('objeto', Text),
+    Column('nombre_objeto', Text),
+    Column('importe', Text),
+    Column('beneficiario', Text),
+    Column('fecha_conformacion', Text),
+)
+
+
+def crear_tablas():
+    """Crea las tablas que falten (no toca las que ya existen)."""
+    metadata.create_all(engine)
+
+
+def a_json(valor):
+    return json.dumps(valor, ensure_ascii=False, default=str)
+
+
+def de_json(texto, defecto=None):
+    if not texto:
+        return defecto
+    try:
+        return json.loads(texto)
+    except (TypeError, ValueError):
+        return defecto
+
+
+def descripcion():
+    """Texto para el log: a qué base se conectó (sin la contraseña)."""
+    if ES_SQLITE:
+        return 'SQLite local'
+    return 'PostgreSQL ' + engine.url.render_as_string(hide_password=True).split('@')[-1]

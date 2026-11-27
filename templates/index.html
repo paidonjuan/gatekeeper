@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gatekeeper v3.0 — Auditoría Pre-Visado</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+    --bg: #05060b;
+    --surface: rgba(12, 14, 24, 0.9);
+    --surface-2: rgba(18, 22, 38, 0.8);
+    --glass: rgba(255,255,255,0.025);
+    --glass-border: rgba(255,255,255,0.05);
+    --glass-border-hover: rgba(255,255,255,0.1);
+    --text-1: #eaf0f6;
+    --text-2: #8393a7;
+    --text-3: #4a5568;
+    --font: 'DM Sans', system-ui, sans-serif;
+    --mono: 'IBM Plex Mono', monospace;
+    --r: 18px;
+    --r-sm: 12px;
+    --compras-1: #38bdf8;
+    --compras-2: #818cf8;
+    --compras-glow: rgba(56,189,248,0.12);
+    --licit-1: #f59e0b;
+    --licit-2: #f97316;
+    --licit-glow: rgba(245,158,11,0.12);
+    --obras-1: #34d399;
+    --obras-2: #06b6d4;
+    --obras-glow: rgba(52,211,153,0.12);
+    --accent-1: var(--compras-1);
+    --accent-2: var(--compras-2);
+    --accent-glow: var(--compras-glow);
+    --success: #34d399;
+    --error: #fb7185;
+    --warn: #fbbf24;
+    --success-bg: rgba(52,211,153,0.08);
+    --error-bg: rgba(251,113,133,0.08);
+    --warn-bg: rgba(251,191,36,0.08);
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:var(--font); background:var(--bg); color:var(--text-1); min-height:100vh; overflow-x:hidden; }
+
+.bg-noise { position:fixed; inset:0; z-index:-3; background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E"); }
+.bg-grid { position:fixed; inset:0; z-index:-2; background-image:linear-gradient(rgba(255,255,255,0.015) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,0.015) 1px,transparent 1px); background-size:80px 80px; }
+.bg-orb { position:fixed; z-index:-1; border-radius:50%; filter:blur(80px); pointer-events:none; transition:all 1.5s cubic-bezier(0.22,1,0.36,1); }
+.bg-orb.orb1 { width:500px; height:500px; top:-10%; left:-5%; background:var(--accent-1); opacity:0.04; }
+.bg-orb.orb2 { width:400px; height:400px; bottom:-5%; right:-5%; background:var(--accent-2); opacity:0.035; }
+
+.container { max-width:1100px; margin:0 auto; padding:24px; position:relative; }
+
+header { text-align:center; padding:36px 20px 10px; }
+.logo-row { display:flex; align-items:center; justify-content:center; gap:16px; margin-bottom:10px; }
+.logo-icon { width:52px; height:52px; border-radius:14px; background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); display:flex; align-items:center; justify-content:center; font-size:1.5em; box-shadow:0 0 30px var(--accent-glow),0 4px 20px rgba(0,0,0,0.4); transition:all 0.8s cubic-bezier(0.22,1,0.36,1); }
+h1 { font-size:2em; font-weight:800; letter-spacing:-0.5px; transition:all 0.8s; }
+h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; background-clip:text; transition:all 0.8s; }
+.header-sub { color:var(--text-2); font-size:0.9em; margin-top:2px; }
+.user-bar { display:flex; justify-content:flex-end; gap:14px; align-items:center; padding:14px 4px 0; font-size:0.82em; color:var(--text-2); flex-wrap:wrap; }
+.user-bar a { color:var(--text-2); text-decoration:none; border-bottom:1px dotted var(--text-3); }
+.user-bar a:hover { color:var(--text-1); }
+.user-bar b { color:var(--text-1); font-weight:600; }
+.hist-excel { margin-left:12px; font-size:0.78em; color:var(--text-2); text-decoration:none; border:1px solid var(--glass-border); padding:3px 8px; border-radius:8px; white-space:nowrap; }
+.hist-excel:hover { color:var(--text-1); border-color:var(--glass-border-hover); }
+.header-badge { display:inline-block; margin-top:10px; background:var(--glass); border:1px solid var(--glass-border); color:var(--text-2); padding:3px 12px; border-radius:20px; font-family:var(--mono); font-size:0.7em; }
+
+.screen { display:none; animation:screenIn 0.5s cubic-bezier(0.22,1,0.36,1); }
+.screen.active { display:block; }
+@keyframes screenIn { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:translateY(0); } }
+
+/* Module selector */
+.module-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-top:30px; }
+.module-card { position:relative; border-radius:var(--r); padding:32px 24px; background:var(--surface); border:1px solid var(--glass-border); cursor:pointer; transition:all 0.35s cubic-bezier(0.22,1,0.36,1); overflow:hidden; text-align:center; }
+.module-card::before { content:''; position:absolute; inset:0; opacity:0; transition:opacity 0.35s; border-radius:var(--r); }
+.module-card:hover { transform:translateY(-4px); border-color:var(--glass-border-hover); }
+.module-card:hover::before { opacity:1; }
+.module-card.compras::before { background:radial-gradient(ellipse at 50% 100%,var(--compras-glow),transparent 70%); }
+.module-card.licit::before { background:radial-gradient(ellipse at 50% 100%,var(--licit-glow),transparent 70%); }
+.module-card.obras::before { background:radial-gradient(ellipse at 50% 100%,var(--obras-glow),transparent 70%); }
+.module-icon { width:64px; height:64px; margin:0 auto 16px; border-radius:16px; display:flex; align-items:center; justify-content:center; font-size:1.8em; position:relative; z-index:1; }
+.compras .module-icon { background:linear-gradient(135deg,var(--compras-1),var(--compras-2)); }
+.licit .module-icon { background:linear-gradient(135deg,var(--licit-1),var(--licit-2)); }
+.obras .module-icon { background:linear-gradient(135deg,var(--obras-1),var(--obras-2)); }
+.module-title { font-size:1.15em; font-weight:700; position:relative; z-index:1; margin-bottom:6px; }
+.module-desc { color:var(--text-3); font-size:0.82em; line-height:1.5; position:relative; z-index:1; }
+.module-status { display:inline-block; margin-top:14px; padding:3px 10px; border-radius:20px; font-size:0.7em; font-weight:600; position:relative; z-index:1; }
+.module-status.active { background:var(--success-bg); color:var(--success); }
+.module-status.soon { background:var(--warn-bg); color:var(--warn); }
+
+/* Glass panel */
+.glass { background:var(--surface); backdrop-filter:blur(16px); border:1px solid var(--glass-border); border-radius:var(--r); padding:28px; margin-bottom:18px; transition:border-color 0.3s; }
+.glass:hover { border-color:var(--glass-border-hover); }
+
+/* Breadcrumb */
+.breadcrumb { display:flex; align-items:center; gap:8px; margin-bottom:20px; font-size:0.82em; color:var(--text-3); }
+.breadcrumb .bc-link { color:var(--accent-1); cursor:pointer; transition:opacity 0.2s; }
+.breadcrumb .bc-link:hover { opacity:0.7; }
+.breadcrumb .sep { opacity:0.3; }
+
+/* Tabs */
+.tabs { display:flex; gap:4px; margin-bottom:24px; background:rgba(0,0,0,0.3); border-radius:var(--r-sm); padding:4px; }
+.tab { flex:1; padding:11px 16px; text-align:center; background:transparent; border:none; border-radius:8px; color:var(--text-2); cursor:pointer; font-family:var(--font); font-weight:500; font-size:0.88em; transition:all 0.25s; }
+.tab:hover { color:var(--text-1); background:rgba(255,255,255,0.03); }
+.tab.active { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); color:var(--bg); font-weight:600; box-shadow:0 4px 16px var(--accent-glow); }
+.tab-panel { display:none; }
+.tab-panel.active { display:block; animation:screenIn 0.3s ease; }
+
+/* Upload */
+.upload-zone { border:2px dashed rgba(255,255,255,0.08); border-radius:var(--r); padding:40px; text-align:center; cursor:pointer; transition:all 0.3s; background:var(--glass); position:relative; }
+.upload-zone:hover, .upload-zone.drag-over { border-color:var(--accent-1); background:var(--accent-glow); transform:translateY(-2px); }
+.upload-icon { width:56px; height:56px; margin:0 auto 14px; border-radius:14px; background:linear-gradient(135deg,var(--accent-glow),rgba(255,255,255,0.02)); display:flex; align-items:center; justify-content:center; font-size:1.6em; }
+.upload-title { font-weight:600; margin-bottom:3px; }
+.upload-hint { color:var(--text-3); font-size:0.82em; }
+.upload-input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+
+.required-docs { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:14px; }
+.req-doc { display:flex; align-items:center; gap:5px; padding:4px 10px; border-radius:6px; background:rgba(0,0,0,0.2); font-size:0.78em; color:var(--text-2); border:1px solid var(--glass-border); }
+.req-doc .dot { width:6px; height:6px; border-radius:50%; background:var(--accent-1); opacity:0.6; }
+
+/* Buttons */
+.btn { display:inline-flex; align-items:center; gap:8px; padding:13px 26px; font-size:0.92em; font-weight:600; border-radius:var(--r-sm); border:none; cursor:pointer; font-family:var(--font); transition:all 0.25s; text-decoration:none; }
+.btn-primary { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); color:var(--bg); box-shadow:0 4px 20px var(--accent-glow); }
+.btn-primary:hover { transform:translateY(-2px); box-shadow:0 8px 30px var(--accent-glow); }
+.btn-primary:disabled { opacity:0.35; cursor:not-allowed; transform:none; }
+.btn-excel { background:linear-gradient(135deg,#22c55e,#16a34a); color:#fff; }
+.btn-excel:hover { transform:translateY(-2px); }
+.btn-ghost { background:transparent; border:1px solid var(--glass-border); color:var(--text-2); }
+.btn-ghost:hover { border-color:var(--accent-1); color:var(--accent-1); }
+.btn-center { display:flex; justify-content:center; gap:12px; margin-top:20px; }
+
+/* File list */
+.file-list { margin-top:14px; }
+.file-entry { display:flex; align-items:center; justify-content:space-between; background:rgba(0,0,0,0.2); border-radius:var(--r-sm); padding:11px 14px; margin-bottom:7px; border:1px solid transparent; }
+.file-entry:hover { border-color:var(--glass-border); }
+.file-entry .fi { display:flex; align-items:center; gap:10px; }
+.file-entry .ficon { width:32px; height:32px; border-radius:7px; display:flex; align-items:center; justify-content:center; font-size:0.9em; background:linear-gradient(135deg,#ef4444,#dc2626); }
+.file-entry .fname { font-weight:500; font-size:0.88em; }
+.file-entry .fsize { color:var(--text-3); font-size:0.75em; font-family:var(--mono); }
+.file-entry .fremove { width:26px; height:26px; background:rgba(251,113,133,0.08); border:none; border-radius:6px; color:var(--error); cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:0.8em; }
+
+/* SUAF */
+.suaf-card { background:rgba(0,0,0,0.2); border:1px solid var(--glass-border); border-radius:var(--r-sm); padding:16px 18px; margin-bottom:16px; font-size:0.88em; }
+.suaf-card .suaf-title { font-weight:600; margin-bottom:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.suaf-card .suaf-row { display:flex; justify-content:space-between; gap:12px; padding:3px 0; color:var(--text-2); }
+.suaf-card .suaf-row span:last-child { font-family:var(--mono); font-size:0.92em; color:var(--text-1); text-align:right; }
+.suaf-card.vacio { color:var(--text-3); text-align:center; }
+.suaf-aviso { margin-top:10px; padding:8px 12px; border-radius:8px; background:var(--warn-bg); color:var(--warn); font-size:0.9em; }
+.suaf-msg-ok { padding:10px 14px; border-radius:8px; background:var(--success-bg); color:var(--success); font-size:0.88em; }
+.suaf-msg-err { padding:10px 14px; border-radius:8px; background:rgba(251,113,133,0.08); color:var(--error); font-size:0.88em; }
+.suaf-dot { display:none; width:8px; height:8px; border-radius:50%; margin-left:6px; vertical-align:middle; }
+.suaf-dot.ok { display:inline-block; background:var(--success); }
+.suaf-dot.warn { display:inline-block; background:var(--warn); }
+
+/* Cruce SUAF */
+.cruce-box { margin-top:22px; }
+.cruce-box h3 { font-size:1em; font-weight:700; margin-bottom:4px; }
+.cruce-sub { color:var(--text-3); font-size:0.78em; margin-bottom:12px; }
+.cruce-fac { background:rgba(0,0,0,0.15); border:1px solid var(--glass-border); border-radius:var(--r-sm); padding:14px 16px; margin-bottom:12px; }
+.cruce-head { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; font-size:0.85em; margin-bottom:10px; }
+.cruce-head .mono { font-family:var(--mono); color:var(--text-2); font-size:0.92em; }
+.cruce-conf { font-size:0.88em; padding:8px 10px; border-radius:8px; background:rgba(255,255,255,0.02); margin-bottom:10px; }
+.cruce-conf .cargo { color:var(--accent-1); font-weight:600; }
+.cruce-conf .det { color:var(--text-3); font-size:0.82em; font-family:var(--mono); }
+.cruce-msg { font-size:0.82em; color:var(--text-2); margin:6px 0 8px; }
+.cruce-msg.warn { color:var(--warn); }
+.cruce-tabla { width:100%; border-collapse:collapse; font-size:0.84em; }
+.cruce-tabla th { text-align:left; color:var(--accent-1); font-size:0.78em; text-transform:uppercase; letter-spacing:0.4px; padding:6px 8px; border-bottom:1px solid var(--glass-border); }
+.cruce-tabla td { padding:6px 8px; border-bottom:1px solid var(--glass-border); }
+.cruce-tabla tr:last-child td { border-bottom:none; }
+.cruce-tabla td:first-child { color:var(--text-2); width:26%; }
+.cruce-tabla td.mono { font-family:var(--mono); font-size:0.95em; }
+
+/* Loading */
+.loading-area { display:none; text-align:center; padding:50px 20px; }
+.loading-area.visible { display:block; }
+.loader { width:48px; height:48px; margin:0 auto 18px; border:3px solid rgba(255,255,255,0.06); border-top-color:var(--accent-1); border-radius:50%; animation:spin 0.7s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+
+/* Results */
+.results { display:none; }
+.results.visible { display:block; animation:screenIn 0.4s ease; }
+
+.dtable { width:100%; border-collapse:separate; border-spacing:0; border-radius:var(--r-sm); overflow:hidden; border:1px solid var(--glass-border); }
+.dtable th { background:rgba(255,255,255,0.02); color:var(--accent-1); padding:12px 14px; text-align:left; font-weight:600; font-size:0.73em; text-transform:uppercase; letter-spacing:0.5px; }
+.dtable td { padding:12px 14px; border-bottom:1px solid var(--glass-border); font-size:0.88em; }
+.dtable tr:last-child td { border-bottom:none; }
+.dtable tr:hover td { background:rgba(255,255,255,0.01); }
+
+.badge { display:inline-block; padding:3px 10px; border-radius:16px; font-size:0.78em; font-weight:600; }
+.badge.ok { background:var(--success-bg); color:var(--success); }
+.badge.fail { background:var(--error-bg); color:var(--error); }
+.badge.warn { background:var(--warn-bg); color:var(--warn); }
+
+.val-item { background:rgba(0,0,0,0.15); border-radius:var(--r-sm); padding:12px 16px; margin-bottom:7px; border-left:3px solid var(--text-3); display:flex; justify-content:space-between; align-items:center; }
+.val-item.pass { border-left-color:var(--success); }
+.val-item.fail { border-left-color:var(--error); }
+.val-item.warn { border-left-color:var(--warn); }
+.val-nivel { font-weight:600; font-size:0.88em; }
+.val-msg { color:var(--text-2); font-size:0.82em; margin-top:1px; }
+
+.actions { display:flex; gap:12px; justify-content:center; flex-wrap:wrap; margin-top:22px; }
+
+/* Historial */
+.hist-item { background:rgba(0,0,0,0.2); border-radius:var(--r-sm); padding:14px 16px; margin-bottom:8px; border:1px solid var(--glass-border); display:flex; justify-content:space-between; align-items:center; }
+.hist-estado.ok { color:var(--success); font-weight:700; }
+.hist-estado.fail { color:var(--error); font-weight:700; }
+.hist-meta { color:var(--text-3); font-size:0.78em; font-family:var(--mono); }
+
+/* Lote results */
+.lote-row { display:grid; grid-template-columns:3fr 1fr 2fr 2fr; gap:10px; align-items:center; padding:12px 14px; border-bottom:1px solid var(--glass-border); font-size:0.87em; }
+.lote-row:last-child { border-bottom:none; }
+.lote-header { color:var(--accent-1); font-size:0.73em; text-transform:uppercase; font-weight:600; letter-spacing:0.5px; padding:10px 14px; border-bottom:1px solid var(--glass-border); display:grid; grid-template-columns:3fr 1fr 2fr 2fr; gap:10px; }
+
+/* Stats bar */
+.stats-bar { display:flex; gap:16px; margin-bottom:20px; flex-wrap:wrap; }
+.stat-pill { display:flex; align-items:center; gap:6px; background:var(--glass); border:1px solid var(--glass-border); border-radius:20px; padding:6px 14px; font-size:0.82em; }
+.stat-dot { width:8px; height:8px; border-radius:50%; }
+.stat-dot.ok { background:var(--success); }
+.stat-dot.fail { background:var(--error); }
+.stat-dot.info { background:var(--accent-1); }
+
+footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em; margin-top:36px; border-top:1px solid var(--glass-border); }
+
+@media(max-width:768px) {
+    .module-grid { grid-template-columns:1fr; }
+    h1 { font-size:1.6em; }
+    .glass { padding:18px; }
+    .lote-row, .lote-header { grid-template-columns:1fr 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="bg-noise"></div>
+<div class="bg-grid"></div>
+<div class="bg-orb orb1"></div>
+<div class="bg-orb orb2"></div>
+
+<div class="container">
+    <div class="user-bar">
+        <span>👤 <b>{{ usuario_actual.nombre or usuario_actual.usuario }}</b></span>
+        <a href="/mi-clave">Mi contraseña</a>
+        {% if usuario_actual.es_admin %}<a href="/usuarios">Usuarios</a>{% endif %}
+        <a href="/logout">Salir</a>
+    </div>
+    <header>
+        <div class="logo-row">
+            <div class="logo-icon" id="logoIcon">🛡️</div>
+            <h1>Gate<span class="hl" id="hlText">keeper</span></h1>
+        </div>
+        <p class="header-sub" id="headerSub">Sistema Modular de Auditoria Pre-Visado</p>
+        <div class="header-badge">v3.0 · Ministerio de Servicios Publicos · Cordoba</div>
+    </header>
+
+    <!-- PANTALLA 1: SELECTOR DE MODULO -->
+    <div class="screen active" id="screenSelect">
+        <div class="glass" style="text-align:center;padding:16px 28px;">
+            <p style="color:var(--text-2);font-size:0.92em;">Selecciona el tipo de operacion a auditar</p>
+        </div>
+        <div class="module-grid">
+            <div class="module-card compras" onclick="selectModule('compras')">
+                <div class="module-icon">🛒</div>
+                <div class="module-title">Compras</div>
+                <div class="module-desc">Auditoria de expedientes de compras directas y contrataciones menores</div>
+                <div class="module-status active">● Operativo</div>
+            </div>
+            <div class="module-card licit" onclick="alertProximamente('Licitaciones')">
+                <div class="module-icon">📋</div>
+                <div class="module-title">Licitaciones</div>
+                <div class="module-desc">Control de procesos licitatorios publicos y compulsas abreviadas</div>
+                <div class="module-status soon">◐ En desarrollo</div>
+            </div>
+            <div class="module-card obras" onclick="alertProximamente('Obras')">
+                <div class="module-icon">🏗️</div>
+                <div class="module-title">Obras</div>
+                <div class="module-desc">Verificacion de certificados y documentacion de obra publica (Ley 8614)</div>
+                <div class="module-status soon">◐ En desarrollo</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- PANTALLA 2: AUDITORIA -->
+    <div class="screen" id="screenAudit">
+        <div class="breadcrumb">
+            <span class="bc-link" onclick="goHome()">Inicio</span>
+            <span class="sep">›</span>
+            <span id="bcModule">Compras</span>
+        </div>
+        <div class="glass" id="auditPanel">
+            <div class="tabs">
+                <button class="tab active" onclick="switchTab('ind',this)">📄 Individual</button>
+                <button class="tab" onclick="switchTab('lot',this)">📦 Lotes</button>
+                <button class="tab" onclick="switchTab('suaf',this)">🗂️ Datos SUAF <span id="suafDot" class="suaf-dot"></span></button>
+                <button class="tab" onclick="switchTab('c30',this)">📆 Últimos 30 días</button>
+                <button class="tab" onclick="switchTab('hist',this)">📊 Historial</button>
+            </div>
+
+            <!-- TAB INDIVIDUAL -->
+            <div class="tab-panel active" id="tp-ind">
+                <div class="upload-zone" id="dropZone"
+                     ondragover="ev.preventDefault();this.classList.add('drag-over')"
+                     ondragleave="this.classList.remove('drag-over')"
+                     ondrop="handleDrop(event)">
+                    <input type="file" class="upload-input" id="fileInput" multiple accept=".pdf"
+                           onchange="handleFiles(this.files)">
+                    <div class="upload-icon">📄</div>
+                    <p class="upload-title">Arrasta los archivos PDF del expediente</p>
+                    <p class="upload-hint" id="docsHint">DUEE · Factura(s) · Justificacion(es) · Anexo II</p>
+                </div>
+                <div class="required-docs" id="reqDocs">
+                    <div class="req-doc"><span class="dot"></span>DUEE</div>
+                    <div class="req-doc"><span class="dot"></span>Factura(s)</div>
+                    <div class="req-doc"><span class="dot"></span>Justificacion(es)</div>
+                    <div class="req-doc"><span class="dot"></span>Anexo II</div>
+                </div>
+                <div class="file-list" id="fileList"></div>
+                <div class="btn-center">
+                    <button class="btn btn-ghost" onclick="document.getElementById('fileInput').click()">+ Agregar archivos</button>
+                    <button class="btn btn-primary" id="btnAudit" disabled onclick="runAudit()">🔍 Ejecutar Auditoria</button>
+                </div>
+            </div>
+
+            <!-- TAB LOTES -->
+            <div class="tab-panel" id="tp-lot">
+                <div class="upload-zone" id="dropZoneLote"
+                     ondragover="event.preventDefault();this.classList.add('drag-over')"
+                     ondragleave="this.classList.remove('drag-over')"
+                     ondrop="handleDropZip(event)">
+                    <input type="file" class="upload-input" id="zipInput" accept=".zip"
+                           onchange="handleZip(this.files[0])">
+                    <div class="upload-icon">📦</div>
+                    <p class="upload-title">Subi un archivo ZIP con multiples expedientes</p>
+                    <p class="upload-hint">Cada carpeta dentro del ZIP = un expediente</p>
+                </div>
+                <div id="zipInfo" style="display:none;margin-top:12px;" class="file-entry">
+                    <div class="fi">
+                        <div class="ficon">📦</div>
+                        <div><div class="fname" id="zipName">—</div><div class="fsize" id="zipSize">—</div></div>
+                    </div>
+                    <button class="fremove" onclick="clearZip()">✕</button>
+                </div>
+                <div class="btn-center">
+                    <button class="btn btn-primary" id="btnLote" disabled onclick="runLote()">📦 Procesar Todos</button>
+                </div>
+            </div>
+
+            <!-- TAB DATOS SUAF -->
+            <div class="tab-panel" id="tp-suaf">
+                <div id="suafEstado" class="suaf-card"></div>
+                <div class="upload-zone" id="dropZoneSuaf"
+                     ondragover="event.preventDefault();this.classList.add('drag-over')"
+                     ondragleave="this.classList.remove('drag-over')"
+                     ondrop="handleDropSuaf(event)">
+                    <input type="file" class="upload-input" id="suafInput" accept=".csv"
+                           onchange="handleSuaf(this.files[0])">
+                    <div class="upload-icon">🗂️</div>
+                    <p class="upload-title">Subi el Reporte de Devengado de SUAF (.csv)</p>
+                    <p class="upload-hint">Se descarga una vez por dia · El nuevo archivo reemplaza al anterior · El sistema lo recuerda</p>
+                </div>
+                <div id="suafMsg" style="margin-top:12px;display:none;"></div>
+            </div>
+
+            <!-- TAB ÚLTIMOS 30 DÍAS -->
+            <div class="tab-panel" id="tp-c30">
+                <div id="c30Info" class="suaf-card"></div>
+                <div style="margin:0 0 16px;">
+                    <a class="btn btn-excel" href="/api/consumo30/exportar" style="text-decoration:none;">⬇️ Descargar Excel (últimos 30 días)</a>
+                </div>
+                <div id="c30Firmantes"></div>
+                <div id="c30Objetos" style="margin-top:18px;"></div>
+            </div>
+
+            <!-- TAB HISTORIAL -->
+            <div class="tab-panel" id="tp-hist">
+                <div id="histContent" style="text-align:center;padding:30px;color:var(--text-3);font-size:0.9em;">
+                    Cargando historial...
+                </div>
+            </div>
+        </div>
+
+        <!-- Loading -->
+        <div class="glass loading-area" id="loadArea">
+            <div class="loader"></div>
+            <p style="color:var(--text-2)" id="loadMsg">Analizando documentos...</p>
+        </div>
+
+        <!-- Resultados individual -->
+        <div class="results" id="resInd">
+            <div class="glass">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px">
+                    <div>
+                        <h2 style="font-size:1.2em;font-weight:700">Resultado de Auditoria</h2>
+                        <p style="color:var(--text-2);font-size:0.85em" id="resSummary">—</p>
+                    </div>
+                    <div id="resBadge" class="badge ok">—</div>
+                </div>
+                <table class="dtable" id="resTable">
+                    <thead><tr>
+                        <th>Documento</th><th>Archivo</th><th>Proveedor / CUIT</th>
+                        <th>Importe</th><th>N° Comprobante</th><th>Firma</th>
+                    </tr></thead>
+                    <tbody id="resTableBody"></tbody>
+                </table>
+                <div style="margin-top:18px" id="resValidaciones"></div>
+                <div id="resCruce"></div>
+            </div>
+            <div class="actions">
+                <button class="btn btn-ghost" onclick="resetAudit()">🔄 Nueva Auditoria</button>
+                <button class="btn btn-ghost" onclick="goHome()">🏠 Cambiar Modulo</button>
+                <a class="btn btn-excel" id="btnExportInd" href="#">📥 Exportar Excel</a>
+            </div>
+        </div>
+
+        <!-- Resultados lotes -->
+        <div class="results" id="resLote">
+            <div class="glass">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:10px">
+                    <h2 style="font-size:1.2em;font-weight:700">Resultado del Lote</h2>
+                    <div class="stats-bar" id="loteStats"></div>
+                </div>
+                <div class="lote-header">
+                    <span>Carpeta</span><span>Estado</span><span>Proveedor</span><span>Importe / Motivo</span>
+                </div>
+                <div id="loteRows"></div>
+            </div>
+            <div class="actions">
+                <button class="btn btn-ghost" onclick="resetLote()">🔄 Nuevo Lote</button>
+                <button class="btn btn-ghost" onclick="goHome()">🏠 Cambiar Modulo</button>
+                <a class="btn btn-excel" id="btnExportLote" href="#">📥 Exportar Excel Consolidado</a>
+            </div>
+        </div>
+    </div>
+
+    <footer>Sistema Gatekeeper v3.0 · Ministerio de Servicios Publicos · Provincia de Cordoba</footer>
+</div>
+
+<script>
+// Si la sesión venció, cualquier llamada a /api/ devuelve 401: se vuelve a la pantalla de ingreso.
+(function () {
+    const fetchOriginal = window.fetch;
+    window.fetch = async function (...args) {
+        const resp = await fetchOriginal.apply(this, args);
+        if (resp.status === 401) {
+            window.location.href = '/login?siguiente=' + encodeURIComponent(location.pathname);
+        }
+        return resp;
+    };
+})();
+
+// ===================== ESTADO =====================
+let selectedFiles = [];
+let selectedZip = null;
+let currentSessionId = null;
+let currentLoteSessionId = null;
+
+// ===================== MODULOS =====================
+function selectModule(mod) {
+    if (mod !== 'compras') { alertProximamente(mod); return; }
+    document.getElementById('bcModule').textContent = 'Compras';
+    showScreen('screenAudit');
+    cargarHistorial();
+    cargarSuafEstado();
+}
+
+function alertProximamente(nombre) {
+    alert(`El modulo "${nombre}" esta en desarrollo y estara disponible proximamente.`);
+}
+
+function goHome() {
+    selectedFiles = [];
+    selectedZip = null;
+    renderFiles();
+    clearZip();
+    document.getElementById('resInd').classList.remove('visible');
+    document.getElementById('resLote').classList.remove('visible');
+    document.getElementById('auditPanel').style.display = 'block';
+    showScreen('screenSelect');
+}
+
+function showScreen(id) {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+}
+
+// ===================== TABS =====================
+function switchTab(tab, el) {
+    document.querySelectorAll('#screenAudit .tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('#screenAudit .tab-panel').forEach(p => p.classList.remove('active'));
+    el.classList.add('active');
+    document.getElementById('tp-' + tab).classList.add('active');
+    if (tab === 'hist') cargarHistorial();
+    if (tab === 'suaf') cargarSuafEstado();
+    if (tab === 'c30') cargarConsumo30();
+}
+
+// ===================== ARCHIVOS INDIVIDUAL =====================
+function handleFiles(fileList) {
+    for (const f of fileList) {
+        if (f.type === 'application/pdf' && !selectedFiles.find(x => x.name === f.name)) {
+            selectedFiles.push(f);
+        }
+    }
+    renderFiles();
+}
+
+function handleDrop(ev) {
+    ev.preventDefault();
+    document.getElementById('dropZone').classList.remove('drag-over');
+    handleFiles(ev.dataTransfer.files);
+}
+
+function renderFiles() {
+    const el = document.getElementById('fileList');
+    el.innerHTML = selectedFiles.map((f, i) => `
+        <div class="file-entry">
+            <div class="fi">
+                <div class="ficon">📄</div>
+                <div>
+                    <div class="fname">${f.name}</div>
+                    <div class="fsize">${(f.size/1024).toFixed(0)} KB</div>
+                </div>
+            </div>
+            <button class="fremove" onclick="removeFile(${i})">✕</button>
+        </div>`).join('');
+    document.getElementById('btnAudit').disabled = selectedFiles.length === 0;
+}
+
+function removeFile(i) { selectedFiles.splice(i, 1); renderFiles(); }
+
+// ===================== AUDITORIA INDIVIDUAL =====================
+async function runAudit() {
+    document.getElementById('auditPanel').style.display = 'none';
+    document.getElementById('resInd').classList.remove('visible');
+    document.getElementById('loadArea').classList.add('visible');
+    document.getElementById('loadMsg').textContent = 'Analizando documentos...';
+
+    const fd = new FormData();
+    selectedFiles.forEach(f => fd.append('files', f));
+
+    try {
+        const resp = await fetch('/api/auditar', { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        currentSessionId = data.session_id;
+        renderResultados(data);
+    } catch (e) {
+        alert('Error: ' + e.message);
+        document.getElementById('auditPanel').style.display = 'block';
+    } finally {
+        document.getElementById('loadArea').classList.remove('visible');
+    }
+}
+
+function renderResultados(data) {
+    const estado = data.estado_final;
+    const ok = estado === 'APROBADO';
+    const warn = estado === 'ADVERTENCIA';
+
+    document.getElementById('resSummary').textContent = data.resumen;
+
+    const badge = document.getElementById('resBadge');
+    badge.textContent = ok ? '✅ APROBADO' : warn ? '⚠️ ADVERTENCIA' : '❌ RECHAZADO';
+    badge.className = 'badge ' + (ok ? 'ok' : warn ? 'warn' : 'fail');
+
+    // Tabla de documentos
+    const de = data.datos_extraidos || {};
+    const rows = [];
+
+    // DUEE
+    if (de.DUEE) {
+        const d = de.DUEE;
+        rows.push(docRow('DUEE', d.archivo||'—', d.razon_social||'—', _fmt_cuit(d.cuit), d.monto, d.nro_comprobante||d.nro_duee||'—', 'N/A'));
+    }
+    // Facturas
+    (de.FACTURAS||[]).forEach(f => {
+        const firmante = _firmante(f);
+        rows.push(docRow('FACTURA', f.archivo||'—', f.razon_social||'—', _fmt_cuit(f.cuit), f.monto, f.nro_comprobante||'—', firmante));
+    });
+    // Justificaciones
+    (de.JUSTIFICACIONES||[]).forEach(j => {
+        const firmante = _firmante(j);
+        rows.push(docRow('JUSTIFICACION', j.archivo||'—', j.proveedor||'—', _fmt_cuit(j.cuit), j.monto, j.nro_comprobante||'—', firmante));
+    });
+    // Anexo II
+    if (de.ANEXO2) {
+        const a = de.ANEXO2;
+        const comps = a.comprobantes||[];
+        const desc = comps.length > 0 ? `${comps.length} comprobante(s)` : '—';
+        rows.push(docRow('ANEXO II', a.archivo||'—', desc, '—', a.total_general, `DUEE Nro ${a.nro_duee||'—'}`, 'N/A'));
+    }
+
+    document.getElementById('resTableBody').innerHTML = rows.join('');
+
+    // Validaciones
+    document.getElementById('resValidaciones').innerHTML = (data.validaciones||[]).map(v => {
+        const cls = v.estado === 'APROBADO' ? 'pass' : v.estado === 'ADVERTENCIA' ? 'warn' : 'fail';
+        const ico = v.estado === 'APROBADO' ? '✅' : v.estado === 'ADVERTENCIA' ? '⚠️' : '❌';
+        return `<div class="val-item ${cls}">
+            <div><div class="val-nivel">${v.nivel}</div><div class="val-msg">${v.mensaje}</div></div>
+            <span>${ico}</span>
+        </div>`;
+    }).join('');
+
+    renderCruce(data.cruce_suaf || []);
+
+    // Export link
+    document.getElementById('btnExportInd').href = `/api/exportar/${currentSessionId}`;
+
+    document.getElementById('resInd').classList.add('visible');
+}
+
+function docRow(tipo, archivo, prov, cuit, monto, ncomp, firma) {
+    const montoStr = monto != null ? '$' + Number(monto).toLocaleString('es-AR', {minimumFractionDigits:2}) : '—';
+    return `<tr>
+        <td><strong>${tipo}</strong></td>
+        <td style="color:var(--text-3);font-size:0.8em;font-family:var(--mono)">${archivo}</td>
+        <td>${prov}<br><span style="color:var(--text-3);font-size:0.78em;font-family:var(--mono)">${cuit}</span></td>
+        <td style="font-family:var(--mono)">${montoStr}</td>
+        <td style="font-family:var(--mono);font-size:0.82em">${ncomp}</td>
+        <td style="font-size:0.82em">${firma}</td>
+    </tr>`;
+}
+
+function _firmante(doc) {
+    if (!doc.tiene_firma_digital) return '<span style="color:var(--error)">Sin firma</span>';
+    const info = doc.info_firma || {};
+    const det = info.firmantes_detalle || [];
+    if (det.length > 0) {
+        return det.map(d => `${_esc(d.nombre || '')}` +
+            (d.cargo ? `<br><span style="color:var(--accent-1);font-size:0.9em">${_esc(d.cargo)}</span>` : '')).join('<hr style="border:0;border-top:1px solid var(--glass-border);margin:4px 0">');
+    }
+    const fms = info.firmantes || [];
+    return fms.length > 0 ? _esc(fms[0].split(',')[0]) : 'Firmado';
+}
+
+function _fmt_cuit(c) {
+    if (!c || c.length !== 11) return c || '—';
+    return `${c.slice(0,2)}-${c.slice(2,10)}-${c.slice(10)}`;
+}
+
+function resetAudit() {
+    selectedFiles = [];
+    renderFiles();
+    document.getElementById('resInd').classList.remove('visible');
+    document.getElementById('auditPanel').style.display = 'block';
+    document.getElementById('fileInput').value = '';
+}
+
+// ===================== LOTES =====================
+function handleZip(file) {
+    if (!file) return;
+    selectedZip = file;
+    document.getElementById('zipName').textContent = file.name;
+    document.getElementById('zipSize').textContent = (file.size/1024/1024).toFixed(2) + ' MB';
+    document.getElementById('zipInfo').style.display = 'flex';
+    document.getElementById('btnLote').disabled = false;
+}
+
+function handleDropZip(ev) {
+    ev.preventDefault();
+    document.getElementById('dropZoneLote').classList.remove('drag-over');
+    const f = ev.dataTransfer.files[0];
+    if (f && f.name.endsWith('.zip')) handleZip(f);
+}
+
+function clearZip() {
+    selectedZip = null;
+    document.getElementById('zipInfo').style.display = 'none';
+    document.getElementById('btnLote').disabled = true;
+    document.getElementById('zipInput').value = '';
+}
+
+async function runLote() {
+    document.getElementById('auditPanel').style.display = 'none';
+    document.getElementById('resLote').classList.remove('visible');
+    document.getElementById('loadArea').classList.add('visible');
+    document.getElementById('loadMsg').textContent = 'Procesando lote de expedientes...';
+
+    const fd = new FormData();
+    fd.append('zip_file', selectedZip);
+
+    try {
+        const resp = await fetch('/api/auditar_lotes', { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        currentLoteSessionId = data.session_id;
+        renderLote(data.resultados);
+    } catch (e) {
+        alert('Error: ' + e.message);
+        document.getElementById('auditPanel').style.display = 'block';
+    } finally {
+        document.getElementById('loadArea').classList.remove('visible');
+    }
+}
+
+function renderLote(resultados) {
+    const total = resultados.length;
+    const aprob = resultados.filter(r => r.estado === 'APROBADO').length;
+    const rech = total - aprob;
+
+    document.getElementById('loteStats').innerHTML = `
+        <div class="stat-pill"><span class="stat-dot info"></span>${total} expedientes</div>
+        <div class="stat-pill"><span class="stat-dot ok"></span>${aprob} aprobados</div>
+        <div class="stat-pill"><span class="stat-dot fail"></span>${rech} rechazados</div>`;
+
+    document.getElementById('loteRows').innerHTML = resultados.map(r => {
+        const ok = r.estado === 'APROBADO';
+        const warn = r.estado === 'ADVERTENCIA';
+        const badgeCls = ok ? 'ok' : warn ? 'warn' : 'fail';
+        const estadoTxt = ok ? '✅' : warn ? '⚠️' : '❌';
+        const monto = r.monto != null ? '$' + Number(r.monto).toLocaleString('es-AR', {minimumFractionDigits:2}) : '—';
+        const detalle = ok ? monto : (r.motivo_rechazo || r.estado);
+        return `<div class="lote-row">
+            <span style="font-weight:500">${r.carpeta}</span>
+            <span><span class="badge ${badgeCls}">${estadoTxt} ${r.estado}</span></span>
+            <span style="color:var(--text-2)">${r.proveedor||'—'}</span>
+            <span style="font-family:var(--mono);font-size:0.82em;color:${ok?'var(--text-1)':'var(--error)'}">${detalle}</span>
+        </div>`;
+    }).join('');
+
+    document.getElementById('btnExportLote').href = `/api/exportar_lotes/${currentLoteSessionId}`;
+    document.getElementById('resLote').classList.add('visible');
+}
+
+function resetLote() {
+    clearZip();
+    document.getElementById('resLote').classList.remove('visible');
+    document.getElementById('auditPanel').style.display = 'block';
+}
+
+// ===================== CRUCE FACTURA / SUAF =====================
+function _money(n) {
+    return n == null ? '—' : '$' + Number(n).toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+
+function _conformanteHtml(f) {
+    const conf = f.conformantes || [];
+    if (!f.tiene_firma) return '<div class="cruce-conf"><span style="color:var(--error)">La factura no tiene firma digital: no hay conformante.</span></div>';
+    if (!conf.length) return '<div class="cruce-conf">Firmada, pero no se pudieron leer los datos del firmante.</div>';
+    return conf.map(c => {
+        const cargo = c.cargo
+            ? `<span class="cargo">${_esc(c.cargo)}</span>`
+            : '<span style="color:var(--warn)">cargo no identificado</span>';
+        const cuil = c.cuil ? `CUIL ${_fmt_cuit(c.cuil)}` : '';
+        const det = [cuil, c.fecha_firma ? 'firmó ' + _esc(c.fecha_firma) : '',
+                     c.cargo && c.fuente_cargo ? 'cargo según ' + _esc(c.fuente_cargo) : ''].filter(Boolean).join(' · ');
+        return `<div class="cruce-conf"><strong>Conformante:</strong> ${_esc(c.nombre || '—')} — ${cargo}
+            <div class="det">${det}</div></div>`;
+    }).join('');
+}
+
+function _filaCruce(dato, fac, suaf) {
+    return `<tr><td>${dato}</td><td class="mono">${fac}</td><td class="mono">${suaf}</td></tr>`;
+}
+
+function renderCruce(cruce) {
+    const el = document.getElementById('resCruce');
+    if (!cruce.length) { el.innerHTML = ''; return; }
+    const bloques = cruce.map(f => {
+        const s = f.suaf || {};
+        const cab = `<div class="cruce-head">
+            <span><strong>FACTURA</strong> ${_esc(f.razon_social || '—')}</span>
+            <span class="mono">${_esc(f.nro_comprobante || '—')} · ${_esc(f.archivo || '')}</span></div>`;
+        const conf = _conformanteHtml(f);
+        if (s.suaf_cargado === false) {
+            return `<div class="cruce-fac">${cab}${conf}
+                <div class="cruce-msg warn">No hay un reporte SUAF cargado. Subilo en la pestaña “Datos SUAF”.</div></div>`;
+        }
+        const fechaFirma = (f.conformantes || []).map(c => c.fecha_firma).filter(Boolean).join(' / ') || '—';
+        const devs = s.devengados || [];
+        let cuerpo = '';
+        if (!devs.length) {
+            const otros = (s.otro_cuit || []).map(d => `${_esc(d.nro_devengado)} (${_esc(d.beneficiario)}, CUIT ${_fmt_cuit(d.cuit)})`).join(' · ');
+            cuerpo = `<div class="cruce-msg warn">${_esc(s.mensaje || 'No figura en SUAF')}${otros ? '<br>' + otros : ''}</div>`;
+        } else {
+            cuerpo = (s.varios_devengados ? `<div class="cruce-msg warn">${_esc(s.mensaje)}</div>` : `<div class="cruce-msg">${_esc(s.mensaje)}</div>`) +
+              devs.map(d => `<table class="cruce-tabla">
+                <thead><tr><th>Dato</th><th>Factura</th><th>SUAF · devengado ${_esc(d.nro_devengado)}</th></tr></thead>
+                <tbody>
+                ${_filaCruce('Estado', '—', _esc(d.estado))}
+                ${_filaCruce('Importe', _money(f.monto), _money(d.importe_total) + (d.filas > 1 ? ` (${d.filas} filas)` : ''))}
+                ${_filaCruce('CUIT', _fmt_cuit(f.cuit), _fmt_cuit(d.cuit))}
+                ${_filaCruce('Proveedor / beneficiario', _esc(f.razon_social || '—'), _esc(d.beneficiario || '—'))}
+                ${_filaCruce('Fecha de firma / conformación', _esc(fechaFirma), _esc((d.fechas_conformacion || []).join(', ') || '—'))}
+                ${_filaCruce('Objeto del gasto', '—', _esc((d.objetos_gasto || []).join(', ') || '—'))}
+                </tbody></table>`).join('');
+        }
+        return `<div class="cruce-fac">${cab}${conf}${cuerpo}</div>`;
+    }).join('');
+    el.innerHTML = `<div class="cruce-box"><h3>Conformante y cruce con SUAF</h3>
+        <div class="cruce-sub">Informativo: estos datos no modifican el resultado de la auditoría.</div>${bloques}</div>`;
+}
+
+// ===================== SUAF =====================
+function _esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function _fmtNum(n) { return n == null ? '—' : Number(n).toLocaleString('es-AR'); }
+
+function _fmtFechaHora(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return iso || '—';
+    return d.toLocaleDateString('es-AR') + ' ' + d.toLocaleTimeString('es-AR', {hour:'2-digit', minute:'2-digit'});
+}
+
+function _esDeHoy(iso) {
+    const d = new Date(iso), h = new Date();
+    return d.getFullYear() === h.getFullYear() && d.getMonth() === h.getMonth() && d.getDate() === h.getDate();
+}
+
+function renderSuafEstado(s) {
+    const el = document.getElementById('suafEstado');
+    const dot = document.getElementById('suafDot');
+    if (!s || !s.cargado) {
+        el.className = 'suaf-card vacio';
+        el.innerHTML = 'Todavia no hay un reporte SUAF cargado.';
+        dot.className = 'suaf-dot';
+        return;
+    }
+    const deHoy = _esDeHoy(s.fecha_carga);
+    dot.className = 'suaf-dot ' + (deHoy ? 'ok' : 'warn');
+    const estados = Object.entries(s.por_estado || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `<div class="suaf-row"><span>&nbsp;&nbsp;${_esc(k)}</span><span>${_fmtNum(v)} filas</span></div>`)
+        .join('');
+    const descartadas = Object.entries(s.descartadas_por_estado || {})
+        .map(([k, v]) => `${_esc(k)}: ${_fmtNum(v)}`).join(' · ');
+    el.className = 'suaf-card';
+    el.innerHTML = `
+        <div class="suaf-title">${deHoy ? '✅' : '⚠️'} Reporte SUAF cargado</div>
+        <div class="suaf-row"><span>Archivo</span><span>${_esc(s.nombre_original)}</span></div>
+        <div class="suaf-row"><span>Cargado el</span><span>${_fmtFechaHora(s.fecha_carga)}</span></div>
+        <div class="suaf-row"><span>Filas en el archivo</span><span>${_fmtNum(s.filas_totales)}</span></div>
+        <div class="suaf-row"><span>Filas que se analizan</span><span>${_fmtNum(s.filas_analizadas)}</span></div>
+        ${estados}
+        <div class="suaf-row"><span>Descartadas (otros estados)</span><span>${_fmtNum(s.filas_descartadas)}${descartadas ? ' — ' + descartadas : ''}</span></div>
+        ${deHoy ? '' : '<div class="suaf-aviso">El reporte cargado no es de hoy. Subi el ultimo reporte descargado de SUAF.</div>'}`;
+}
+
+// ===================== ÚLTIMOS 30 DÍAS =====================
+function _pesos(n) {
+    return '$' + Number(n || 0).toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+
+async function cargarConsumo30() {
+    const info = document.getElementById('c30Info');
+    try {
+        const r = await (await fetch('/api/consumo30')).json();
+        let avisos = '';
+        if (!r.reporte_cargado) {
+            avisos = '<div class="suaf-aviso">No hay reporte SUAF cargado: cargalo en la pestaña Datos SUAF.</div>';
+        } else if (!r.reporte_es_de_hoy) {
+            avisos = '<div class="suaf-aviso">El reporte SUAF cargado no es de hoy; puede faltar lo conformado en los últimos días.</div>';
+        }
+        info.className = 'suaf-card';
+        info.innerHTML = `
+            <div class="suaf-title">📆 Ventana de ${r.dias} días (hoy incluido)</div>
+            <div class="suaf-row"><span>Desde / hasta</span><span>${_esc(r.desde)} — ${_esc(r.hasta)}</span></div>
+            <div class="suaf-row"><span>Se cuenta por</span><span>FECHA_CONFORMACION de SUAF</span></div>
+            <div class="suaf-row"><span>Reporte SUAF</span><span>${_esc(r.reporte_nombre || '—')}</span></div>
+            <div class="suaf-row"><span>Devengados registrados (firmante conocido)</span><span>${_fmtNum(r.registrados)}</span></div>
+            <div class="suaf-row"><span>Facturas en la ventana</span><span>${_fmtNum(r.facturas_en_ventana)}</span></div>
+            <div class="suaf-aviso" style="background:rgba(255,255,255,0.04);color:var(--text-2);">Solo suma facturas que fueron auditadas en Gatekeeper (de ahí sale quién firmó).</div>
+            ${avisos}`;
+        const f = document.getElementById('c30Firmantes');
+        if (!r.firmantes.length) {
+            f.innerHTML = '<div style="color:var(--text-3);text-align:center;padding:18px;">Sin consumo computado en la ventana.</div>';
+            document.getElementById('c30Objetos').innerHTML = '';
+            return;
+        }
+        const total = r.firmantes.reduce((a, x) => a + x.total, 0);
+        f.innerHTML = `<table class="dtable"><thead><tr><th>Firmante</th><th>Cargo</th><th>Facturas</th><th>Total consumido</th></tr></thead><tbody>` +
+            r.firmantes.map(x => `<tr><td>${_esc(x.nombre)}</td><td>${_esc((x.cargos || []).join('; '))}</td><td>${_fmtNum(x.facturas)}</td><td style="font-family:var(--mono)">${_pesos(x.total)}</td></tr>`).join('') +
+            `<tr><td colspan="3"><b>TOTAL</b></td><td style="font-family:var(--mono)"><b>${_pesos(total)}</b></td></tr></tbody></table>`;
+        document.getElementById('c30Objetos').innerHTML = `<div class="suaf-title" style="margin-bottom:8px;">Por objeto del gasto</div>` +
+            `<table class="dtable"><thead><tr><th>Firmante</th><th>Objeto</th><th>Nombre</th><th>Facturas</th><th>Total</th></tr></thead><tbody>` +
+            r.objetos.map(o => `<tr><td>${_esc(o.nombre)}</td><td style="font-family:var(--mono)">${_esc(o.objeto)}</td><td>${_esc(o.nombre_objeto)}</td><td>${_fmtNum(o.facturas)}</td><td style="font-family:var(--mono)">${_pesos(o.total)}</td></tr>`).join('') +
+            `</tbody></table>`;
+    } catch (e) {
+        info.className = 'suaf-card vacio';
+        info.innerHTML = 'No se pudo calcular el consumo de los últimos 30 días.';
+    }
+}
+
+async function cargarSuafEstado() {
+    try {
+        const resp = await fetch('/api/suaf/estado');
+        renderSuafEstado(await resp.json());
+    } catch (e) {
+        document.getElementById('suafEstado').innerHTML = 'No se pudo consultar el estado del reporte SUAF.';
+    }
+}
+
+function _suafMsg(html, cls) {
+    const m = document.getElementById('suafMsg');
+    m.style.display = 'block';
+    m.innerHTML = `<div class="${cls}">${html}</div>`;
+}
+
+function handleDropSuaf(ev) {
+    ev.preventDefault();
+    document.getElementById('dropZoneSuaf').classList.remove('drag-over');
+    const f = ev.dataTransfer.files[0];
+    if (f) handleSuaf(f);
+}
+
+async function handleSuaf(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+        _suafMsg('El archivo debe ser un .csv', 'suaf-msg-err');
+        return;
+    }
+    _suafMsg(`Cargando ${_esc(file.name)} (${(file.size/1024/1024).toFixed(1)} MB)...`, 'suaf-msg-ok');
+    const fd = new FormData();
+    fd.append('suaf_csv', file);
+    try {
+        const resp = await fetch('/api/suaf/cargar', { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (data.error) throw new Error(data.error);
+        renderSuafEstado(data.suaf);
+        _suafMsg(`Listo: ${_fmtNum(data.suaf.filas_analizadas)} filas analizadas de ${_fmtNum(data.suaf.filas_totales)}.`, 'suaf-msg-ok');
+    } catch (e) {
+        _suafMsg(_esc(e.message) + ' Se conserva el reporte cargado anteriormente.', 'suaf-msg-err');
+    } finally {
+        document.getElementById('suafInput').value = '';
+    }
+}
+
+// ===================== HISTORIAL =====================
+async function cargarHistorial() {
+    try {
+        const resp = await fetch('/api/historial');
+        const data = await resp.json();
+        const el = document.getElementById('histContent');
+        if (!data.length) {
+            el.innerHTML = '<div style="text-align:center;padding:30px;color:var(--text-3)">Todavía no hay auditorías registradas</div>';
+            return;
+        }
+        el.innerHTML = data.map(h => {
+            const ok = h.estado === 'APROBADO' || h.estado?.includes('/');
+            const monto = h.monto != null ? '$' + Number(h.monto).toLocaleString('es-AR', {minimumFractionDigits:2}) : '';
+            return `<div class="hist-item">
+                <div>
+                    <span class="hist-estado ${ok?'ok':'fail'}">${_esc(h.estado||'')}</span>
+                    <span style="margin-left:10px;font-size:0.88em">${_esc(h.proveedor||'')}</span>
+                    ${monto ? `<span style="margin-left:8px;color:var(--text-2);font-family:var(--mono);font-size:0.82em">${monto}</span>` : ''}
+                </div>
+                <div style="display:flex;align-items:center">
+                    <div class="hist-meta">${h.fecha||''} · ${_esc(h.modo||'')} · ${_esc(h.usuario||'')}</div>
+                    ${h.excel ? `<a class="hist-excel" href="${h.excel}">⬇️ Excel</a>` : ''}
+                </div>
+            </div>`;
+        }).join('');
+    } catch (e) {
+        document.getElementById('histContent').innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-3)">Error cargando historial</div>';
+    }
+}
+</script>
+</body>
+</html>

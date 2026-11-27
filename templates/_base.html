@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{% block titulo %}Gatekeeper{% endblock %}</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root { --bg:#05060b; --surface:rgba(12,14,24,0.9); --border:rgba(255,255,255,0.08);
+        --text-1:#eaf0f6; --text-2:#8393a7; --acc:#38bdf8; --ok:#34d399; --err:#f87171; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text-1); font-family:'DM Sans',system-ui,sans-serif; }
+a { color:var(--acc); }
+.wrap { max-width:960px; margin:0 auto; padding:32px 16px; }
+.card { background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:24px; margin-bottom:20px; }
+h1 { font-size:1.6em; margin:0 0 4px; } h2 { font-size:1.15em; margin:0 0 14px; }
+.sub { color:var(--text-2); margin:0 0 20px; font-size:0.92em; }
+label { display:block; font-size:0.85em; color:var(--text-2); margin:12px 0 4px; }
+input[type=text], input[type=password] { width:100%; padding:10px 12px; border-radius:10px; border:1px solid var(--border);
+        background:rgba(255,255,255,0.04); color:var(--text-1); font-size:1em; }
+button, .btn { display:inline-block; padding:10px 18px; border-radius:10px; border:0; cursor:pointer; font-weight:600;
+        background:linear-gradient(135deg,#38bdf8,#818cf8); color:#05060b; font-size:0.95em; text-decoration:none; }
+button.sec { background:rgba(255,255,255,0.08); color:var(--text-1); font-weight:500; padding:6px 10px; font-size:0.82em; }
+.msg { padding:10px 14px; border-radius:10px; margin-bottom:14px; font-size:0.92em; }
+.msg.ok { background:rgba(52,211,153,0.12); color:var(--ok); } .msg.err { background:rgba(248,113,113,0.12); color:var(--err); }
+table { width:100%; border-collapse:collapse; font-size:0.9em; }
+th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+th { color:var(--text-2); font-weight:500; }
+.tag { font-size:0.75em; padding:2px 8px; border-radius:20px; background:rgba(56,189,248,0.15); color:var(--acc); }
+.tag.off { background:rgba(248,113,113,0.15); color:var(--err); }
+.row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.top { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:8px; }
+.inline { display:inline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+{% block contenido %}{% endblock %}
+</div>
+</body>
+</html>

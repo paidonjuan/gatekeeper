@@ -1,0 +1,58 @@
+{% extends "_base.html" %}
+{% block titulo %}Usuarios · Gatekeeper{% endblock %}
+{% block contenido %}
+<div class="top"><h1>Usuarios</h1><a href="/">← Volver al Gatekeeper</a></div>
+{% if mensaje %}<div class="msg ok">{{ mensaje }}</div>{% endif %}
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <h2>Nuevo usuario</h2>
+  <form method="post">
+    <input type="hidden" name="accion" value="crear">
+    <div class="row">
+      <div style="flex:1;min-width:160px"><label>Usuario</label><input type="text" name="usuario" placeholder="ej: mperez" required></div>
+      <div style="flex:2;min-width:200px"><label>Nombre y apellido</label><input type="text" name="nombre" required></div>
+      <div style="flex:1;min-width:160px"><label>Contraseña inicial (mín. {{ largo_minimo }})</label><input type="text" name="clave" required></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <label style="margin:0"><input type="checkbox" name="es_admin"> Administrador (puede gestionar usuarios)</label>
+      <button type="submit" style="margin-left:auto">Crear usuario</button>
+    </div>
+  </form>
+  <p class="sub" style="margin:12px 0 0">Pasale la contraseña inicial a la persona; después la puede cambiar desde "Mi contraseña".</p>
+</div>
+
+<div class="card">
+  <h2>Usuarios existentes</h2>
+  <table>
+    <tr><th>Usuario</th><th>Nombre</th><th>Estado</th><th>Último ingreso</th><th></th></tr>
+    {% for u in usuarios %}
+    <tr>
+      <td>{{ u.usuario }} {% if u.es_admin %}<span class="tag">admin</span>{% endif %}</td>
+      <td>{{ u.nombre }}</td>
+      <td>{% if u.activo %}<span class="tag">activo</span>{% else %}<span class="tag off">inactivo</span>{% endif %}</td>
+      <td>{{ u.ultimo_ingreso.strftime('%d/%m/%Y %H:%M') if u.ultimo_ingreso else '—' }}</td>
+      <td>
+        <div class="row" style="justify-content:flex-end">
+        <form method="post" class="inline row">
+          <input type="hidden" name="accion" value="clave"><input type="hidden" name="usuario" value="{{ u.usuario }}">
+          <input type="text" name="clave" placeholder="nueva contraseña" style="width:150px;padding:6px 8px;font-size:0.85em" required>
+          <button class="sec" type="submit">Cambiar</button>
+        </form>
+        <form method="post" class="inline">
+          <input type="hidden" name="usuario" value="{{ u.usuario }}">
+          <input type="hidden" name="accion" value="{{ 'desactivar' if u.activo else 'activar' }}">
+          <button class="sec" type="submit">{{ 'Desactivar' if u.activo else 'Activar' }}</button>
+        </form>
+        <form method="post" class="inline">
+          <input type="hidden" name="usuario" value="{{ u.usuario }}">
+          <input type="hidden" name="accion" value="{{ 'quitar_admin' if u.es_admin else 'hacer_admin' }}">
+          <button class="sec" type="submit">{{ 'Quitar admin' if u.es_admin else 'Hacer admin' }}</button>
+        </form>
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "_base.html" %}
+{% block titulo %}Mi contraseña · Gatekeeper{% endblock %}
+{% block contenido %}
+<div class="top"><h1>Cambiar mi contraseña</h1><a href="/">← Volver al Gatekeeper</a></div>
+<div class="card" style="max-width:420px">
+  {% if mensaje %}<div class="msg ok">{{ mensaje }}</div>{% endif %}
+  {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+  <form method="post">
+    <label>Contraseña actual</label><input type="password" name="actual" autocomplete="current-password" required>
+    <label>Contraseña nueva</label><input type="password" name="nueva" autocomplete="new-password" required>
+    <label>Repetir contraseña nueva</label><input type="password" name="repetir" autocomplete="new-password" required>
+    <div style="margin-top:20px"><button type="submit">Guardar</button></div>
+  </form>
+</div>
+{% endblock %}
