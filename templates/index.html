@@ -180,6 +180,18 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .results { display:none; }
 .results.visible { display:block; animation:screenIn 0.4s ease; }
 
+.c30-sel { background:rgba(255,255,255,0.05); color:var(--text-1); border:1px solid var(--glass-border); border-radius:8px; padding:4px 6px; font-family:var(--font); font-size:0.9em; }
+.c30-sel.si { border-color:rgba(52,211,153,0.5); color:var(--success); }
+.c30-sel.no { border-color:rgba(251,113,133,0.5); color:var(--error); }
+.c30-sel:disabled { opacity:0.4; }
+.c30-mini { background:none; border:none; color:var(--text-3); cursor:pointer; font-size:0.85em; padding:2px 4px; }
+.c30-mini:hover { color:var(--text-1); }
+.c30-motivo { color:var(--text-2); font-size:0.85em; }
+.c30-neg { color:var(--error); font-weight:700; }
+.tope-input { width:150px; background:rgba(255,255,255,0.05); color:var(--text-1); border:1px solid var(--glass-border); border-radius:8px; padding:6px 8px; font-family:var(--mono); }
+.tope-btn { background:rgba(255,255,255,0.08); color:var(--text-1); border:1px solid var(--glass-border); border-radius:8px; padding:6px 12px; cursor:pointer; font-family:var(--font); }
+.tope-btn:hover { border-color:var(--glass-border-hover); }
+.c30-msg { font-size:0.85em; margin:6px 0; min-height:1em; }
 .dtable { width:100%; border-collapse:separate; border-spacing:0; border-radius:var(--r-sm); overflow:hidden; border:1px solid var(--glass-border); }
 .dtable th { background:rgba(255,255,255,0.02); color:var(--accent-1); padding:12px 14px; text-align:left; font-weight:600; font-size:0.73em; text-transform:uppercase; letter-spacing:0.5px; }
 .dtable td { padding:12px 14px; border-bottom:1px solid var(--glass-border); font-size:0.88em; }
@@ -366,7 +378,9 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                     <a class="btn btn-excel" href="/api/consumo30/exportar" style="text-decoration:none;">⬇️ Descargar Excel (últimos 30 días)</a>
                 </div>
                 <div id="c30Firmantes"></div>
-                <div id="c30Objetos" style="margin-top:18px;"></div>
+                <div id="c30Facturas" style="margin-top:22px;"></div>
+                <div id="c30Objetos" style="margin-top:22px;"></div>
+                <div id="c30Topes" class="suaf-card" style="margin-top:22px;"></div>
             </div>
 
             <!-- TAB HISTORIAL -->
@@ -844,6 +858,7 @@ function _pesos(n) {
 
 async function cargarConsumo30() {
     const info = document.getElementById('c30Info');
+    cargarTopes();
     try {
         const r = await (await fetch('/api/consumo30')).json();
         let avisos = '';
@@ -858,27 +873,107 @@ async function cargarConsumo30() {
             <div class="suaf-row"><span>Desde / hasta</span><span>${_esc(r.desde)} — ${_esc(r.hasta)}</span></div>
             <div class="suaf-row"><span>Se cuenta por</span><span>FECHA_CONFORMACION de SUAF</span></div>
             <div class="suaf-row"><span>Reporte SUAF</span><span>${_esc(r.reporte_nombre || '—')}</span></div>
-            <div class="suaf-row"><span>Devengados registrados (firmante conocido)</span><span>${_fmtNum(r.registrados)}</span></div>
+            <div class="suaf-row"><span>Facturas con firmante registrado</span><span>${_fmtNum(r.registrados)}</span></div>
             <div class="suaf-row"><span>Facturas en la ventana</span><span>${_fmtNum(r.facturas_en_ventana)}</span></div>
-            <div class="suaf-aviso" style="background:rgba(255,255,255,0.04);color:var(--text-2);">Solo suma facturas que fueron auditadas en Gatekeeper (de ahí sale quién firmó).</div>
+            <div class="suaf-aviso" style="background:rgba(255,255,255,0.04);color:var(--text-2);">Solo suma facturas auditadas en Gatekeeper (de ahí sale quién firmó). Lo que marques en "¿Computa?" se guarda para todo el equipo.</div>
             ${avisos}`;
         const f = document.getElementById('c30Firmantes');
         if (!r.firmantes.length) {
-            f.innerHTML = '<div style="color:var(--text-3);text-align:center;padding:18px;">Sin consumo computado en la ventana.</div>';
-            document.getElementById('c30Objetos').innerHTML = '';
-            return;
+            f.innerHTML = '<div style="color:var(--text-3);text-align:center;padding:18px;">Sin facturas en la ventana.</div>';
+        } else {
+            const total = r.firmantes.reduce((a, x) => a + x.total, 0);
+            f.innerHTML = `<div class="suaf-title" style="margin-bottom:8px;">Consumo por firmante</div>` +
+                `<table class="dtable"><thead><tr><th>Firmante</th><th>Cargo</th><th>Facturas</th><th>Total consumido</th><th>Tope</th><th>Saldo</th></tr></thead><tbody>` +
+                r.firmantes.map(x => `<tr><td>${_esc(x.nombre)}</td><td>${_esc((x.cargos || []).join('; '))}</td><td>${_fmtNum(x.facturas)}</td>` +
+                    `<td style="font-family:var(--mono)">${_pesos(x.total)}</td>` +
+                    `<td style="font-family:var(--mono)">${x.tope == null ? '<span style="color:var(--text-3)">sin tope</span>' : _pesos(x.tope)}</td>` +
+                    `<td style="font-family:var(--mono)" class="${x.saldo != null && x.saldo < 0 ? 'c30-neg' : ''}">${x.saldo == null ? '—' : _pesos(x.saldo)}</td></tr>`).join('') +
+                `<tr><td colspan="3"><b>TOTAL</b></td><td style="font-family:var(--mono)"><b>${_pesos(total)}</b></td><td></td><td></td></tr></tbody></table>`;
         }
-        const total = r.firmantes.reduce((a, x) => a + x.total, 0);
-        f.innerHTML = `<table class="dtable"><thead><tr><th>Firmante</th><th>Cargo</th><th>Facturas</th><th>Total consumido</th></tr></thead><tbody>` +
-            r.firmantes.map(x => `<tr><td>${_esc(x.nombre)}</td><td>${_esc((x.cargos || []).join('; '))}</td><td>${_fmtNum(x.facturas)}</td><td style="font-family:var(--mono)">${_pesos(x.total)}</td></tr>`).join('') +
-            `<tr><td colspan="3"><b>TOTAL</b></td><td style="font-family:var(--mono)"><b>${_pesos(total)}</b></td></tr></tbody></table>`;
-        document.getElementById('c30Objetos').innerHTML = `<div class="suaf-title" style="margin-bottom:8px;">Por objeto del gasto</div>` +
+        const fx = document.getElementById('c30Facturas');
+        fx.innerHTML = !r.facturas.length ? '' :
+            `<div class="suaf-title" style="margin-bottom:4px;">Facturas de la ventana</div>
+             <div class="c30-motivo" style="margin-bottom:8px;">Cambiá "¿Computa?" para sumar o sacar una factura del consumo. Se guarda para todos y aparece en los Excel que se bajen después.</div>
+             <div id="c30Msg" class="c30-msg"></div>
+             <div style="overflow-x:auto"><table class="dtable"><thead><tr><th>Firmante</th><th>Proveedor</th><th>Comprobante</th><th>Devengado</th><th>Conformación</th><th>Importe SUAF</th><th>¿Computa?</th><th>Motivo / aviso</th></tr></thead><tbody>` +
+            r.facturas.map(x => `<tr>
+                <td>${_esc(x.firmante)}</td><td>${_esc(x.proveedor || '')}</td>
+                <td style="font-family:var(--mono)">${_esc(x.comprobante || '')}</td>
+                <td style="font-family:var(--mono)">${_esc(x.devengado || '—')}</td>
+                <td style="font-family:var(--mono)">${_esc(x.fecha_conf || '')}</td>
+                <td style="font-family:var(--mono)">${x.importe_suaf == null ? '—' : _pesos(x.importe_suaf)}</td>
+                <td style="white-space:nowrap">
+                    <select class="c30-sel ${x.computa ? 'si' : 'no'}" data-clave="${_esc(x.clave)}" ${x.se_puede_sumar ? '' : 'disabled title="No se puede sumar: no figura en SUAF o su importe es ilegible"'} onchange="marcarComputa(this.dataset.clave, this.value)">
+                        <option value="si" ${x.computa ? 'selected' : ''}>Sí</option>
+                        <option value="no" ${x.computa ? '' : 'selected'}>No</option>
+                    </select>
+                    ${x.manual ? `<button class="c30-mini" title="Volver al criterio automático (lote aprobado = Sí)" data-clave="${_esc(x.clave)}" onclick="marcarComputa(this.dataset.clave, 'auto')">↺</button>` : ''}
+                </td>
+                <td class="c30-motivo">${_esc(x.motivo || '')}</td></tr>`).join('') +
+            `</tbody></table></div>`;
+        document.getElementById('c30Objetos').innerHTML = !r.objetos.length ? '' :
+            `<div class="suaf-title" style="margin-bottom:8px;">Por objeto del gasto</div>` +
             `<table class="dtable"><thead><tr><th>Firmante</th><th>Objeto</th><th>Nombre</th><th>Facturas</th><th>Total</th></tr></thead><tbody>` +
             r.objetos.map(o => `<tr><td>${_esc(o.nombre)}</td><td style="font-family:var(--mono)">${_esc(o.objeto)}</td><td>${_esc(o.nombre_objeto)}</td><td>${_fmtNum(o.facturas)}</td><td style="font-family:var(--mono)">${_pesos(o.total)}</td></tr>`).join('') +
             `</tbody></table>`;
     } catch (e) {
         info.className = 'suaf-card vacio';
         info.innerHTML = 'No se pudo calcular el consumo de los últimos 30 días.';
+    }
+}
+
+async function marcarComputa(clave, valor) {
+    const msg = document.getElementById('c30Msg');
+    try {
+        const resp = await fetch('/api/computa', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                  body: JSON.stringify({clave, valor})});
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudo guardar.');
+        await cargarConsumo30();
+        const m = document.getElementById('c30Msg');
+        if (m) { m.style.color = 'var(--success)'; m.textContent = 'Guardado para todo el equipo.'; }
+    } catch (e) {
+        if (msg) { msg.style.color = 'var(--error)'; msg.textContent = e.message; }
+    }
+}
+
+async function cargarTopes() {
+    const el = document.getElementById('c30Topes');
+    try {
+        const r = await (await fetch('/api/topes')).json();
+        const ed = r.puede_editar;
+        el.innerHTML = `<div class="suaf-title">🎯 Topes por cargo</div>
+            <div class="c30-motivo" style="margin-bottom:8px;">${ed ? 'El tope se aplica a cada firmante según su cargo, en la pantalla y en los Excel. Dejalo vacío para quitarlo.' : 'Solo un administrador puede cambiar los topes.'}</div>
+            <div id="topesMsg" class="c30-msg"></div>
+            <table class="dtable"><thead><tr><th>Cargo</th><th>Tope</th><th>Última modificación</th>${ed ? '<th></th>' : ''}</tr></thead><tbody>` +
+            (r.cargos.length ? r.cargos.map((c, i) => `<tr><td>${_esc(c.cargo)}</td>
+                <td>${ed ? `<input class="tope-input" type="number" min="0" step="0.01" id="tope_${i}" value="${c.tope == null ? '' : c.tope}" placeholder="sin tope">`
+                         : (c.tope == null ? '<span style="color:var(--text-3)">sin tope</span>' : _pesos(c.tope))}</td>
+                <td class="c30-motivo">${c.usuario ? _esc(c.usuario) + ' · ' + _esc(c.fecha) : ''}</td>
+                ${ed ? `<td><button class="tope-btn" data-cargo="${_esc(c.cargo)}" onclick="guardarTope(this.dataset.cargo, document.getElementById('tope_${i}').value)">Guardar</button></td>` : ''}</tr>`).join('')
+              : `<tr><td colspan="4" style="color:var(--text-3)">Todavía no hay cargos registrados.</td></tr>`) +
+            (ed ? `<tr><td><input class="tope-input" style="width:100%" id="topeNuevoCargo" placeholder="Otro cargo (ej: DIRECTOR)"></td>
+                <td><input class="tope-input" type="number" min="0" step="0.01" id="topeNuevoValor" placeholder="tope"></td><td></td>
+                <td><button class="tope-btn" onclick="guardarTope(document.getElementById('topeNuevoCargo').value, document.getElementById('topeNuevoValor').value)">Agregar</button></td></tr>` : '') +
+            `</tbody></table>`;
+    } catch (e) {
+        el.innerHTML = '<div class="c30-motivo">No se pudieron cargar los topes.</div>';
+    }
+}
+
+async function guardarTope(cargo, valor) {
+    const msg = document.getElementById('topesMsg');
+    try {
+        const tope = valor === '' ? null : Number(valor);
+        const resp = await fetch('/api/topes', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                body: JSON.stringify({cargo, tope})});
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(j.error || 'No se pudo guardar el tope.');
+        await cargarConsumo30();
+        const m = document.getElementById('topesMsg');
+        if (m) { m.style.color = 'var(--success)'; m.textContent = 'Tope guardado.'; }
+    } catch (e) {
+        if (msg) { msg.style.color = 'var(--error)'; msg.textContent = e.message; }
     }
 }
 

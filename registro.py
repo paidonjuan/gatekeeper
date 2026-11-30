@@ -156,3 +156,81 @@ class RegistroFirmantes:
 
 
 registro_firmantes = RegistroFirmantes()
+
+
+# ============================================================
+# Decisiones "¿Computa?" (compartidas) y topes por cargo
+# ============================================================
+
+def decisiones():
+    """{clave: {'computa': bool, 'usuario': str, 'fecha': datetime}} de las decisiones manuales."""
+    t = db.decisiones_computa
+    with db.engine.connect() as cx:
+        return {f['clave']: dict(f) for f in cx.execute(select(t)).mappings()}
+
+
+def decidir(clave, computa, usuario):
+    """computa=True/False guarda la decisión; computa=None la borra (vuelve al criterio automático)."""
+    if not clave:
+        raise ValueError('Factura sin identificar.')
+    t = db.decisiones_computa
+    with db.engine.begin() as cx:
+        if not cx.execute(select(db.facturas_firmadas.c.clave)
+                          .where(db.facturas_firmadas.c.clave == clave)).first():
+            raise ValueError('Esa factura no está en el registro de firmantes.')
+        cx.execute(t.delete().where(t.c.clave == clave))
+        if computa is not None:
+            cx.execute(t.insert().values(clave=clave, computa=bool(computa), usuario=usuario,
+                                         fecha=datetime.now().replace(microsecond=0)))
+    logger.info("%s marcó la factura %s como %s", usuario, clave,
+                {True: 'computa', False: 'no computa', None: 'automático'}[computa])
+
+
+def normalizar_cargo(cargo):
+    import re
+    import unicodedata
+    s = unicodedata.normalize('NFKD', str(cargo or ''))
+    s = ''.join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r'\s+', ' ', s).strip().upper()
+
+
+def topes():
+    """{cargo_normalizado: {'cargo', 'tope', 'usuario', 'fecha'}}"""
+    t = db.topes_cargo
+    with db.engine.connect() as cx:
+        return {f['cargo']: dict(f) for f in cx.execute(select(t).order_by(t.c.cargo)).mappings()}
+
+
+def guardar_tope(cargo, tope, usuario):
+    """tope=None borra el tope de ese cargo."""
+    c = normalizar_cargo(cargo)
+    if not c:
+        raise ValueError('Falta el cargo.')
+    if tope is not None:
+        tope = float(tope)
+        if tope < 0:
+            raise ValueError('El tope no puede ser negativo.')
+    t = db.topes_cargo
+    with db.engine.begin() as cx:
+        cx.execute(t.delete().where(t.c.cargo == c))
+        if tope is not None:
+            cx.execute(t.insert().values(cargo=c, tope=tope, usuario=usuario,
+                                         fecha=datetime.now().replace(microsecond=0)))
+    logger.info("%s fijó el tope de %s en %s", usuario, c, tope)
+    return c
+
+
+def tope_de(cargos, tabla_topes):
+    """Tope del primer cargo (el más reciente) que tenga tope cargado, o None."""
+    for cargo in cargos or []:
+        t = tabla_topes.get(normalizar_cargo(cargo))
+        if t:
+            return t['tope']
+    return None
+
+
+def cargos_conocidos():
+    """Cargos que aparecen en el registro de firmantes (normalizados), para cargar topes."""
+    with db.engine.connect() as cx:
+        filas = cx.execute(select(db.facturas_firmadas.c.cargo).distinct()).all()
+    return sorted({normalizar_cargo(f.cargo) for f in filas if f.cargo})

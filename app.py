@@ -26,7 +26,8 @@ from openpyxl.formatting.rule import CellIsRule
 from extractor import procesar_documento, procesar_carpeta
 from validador import ejecutar_auditoria, EstadoValidacion
 from suaf import almacen_suaf, ErrorSuaf, parsear_fecha
-from registro import registro_firmantes
+from registro import registro_firmantes, clave_factura
+import registro as reg
 from sqlalchemy import select
 import db
 import auth
@@ -222,10 +223,31 @@ def _mes_de_fecha(fecha_txt):
     return f"{m.group(3)}-{m.group(2)}" if m else None
 
 
+def _resolver_computa(impedimento, motivo_auto, dec):
+    """Decide si una factura suma al consumo del firmante.
+    impedimento: motivo por el que NO se puede sumar (no figura en SUAF, importe ilegible...).
+    motivo_auto: motivo del criterio automático para no sumarla (lote no aprobado) o None.
+    dec: decisión manual guardada en la plataforma (o None). Devuelve (computa, motivo)."""
+    quien = ''
+    if dec:
+        fecha = dec.get('fecha')
+        quien = f"{dec.get('usuario') or '?'}" + (f" el {fecha:%d/%m/%Y}" if hasattr(fecha, 'strftime') else '')
+    if impedimento:
+        if dec and dec['computa']:
+            return False, f"{impedimento} (marcada para computar por {quien}, pero no se puede sumar)"
+        return False, impedimento
+    if dec:
+        if dec['computa']:
+            return True, f"Incluida a mano por {quien}" + (f" ({motivo_auto})" if motivo_auto else '')
+        return False, f"Excluida a mano por {quien}"
+    return motivo_auto is None, motivo_auto or ''
+
+
 def _fila_detalle(firmante, mes, carpeta, archivo, comprobante, dev, importe_factura,
-                  computa, motivo, fecha_conf=None):
+                  computa, motivo, fecha_conf=None, clave='', proveedor='', manual=False):
     """Una fila del detalle de facturas (común a las hojas de consumo)."""
     return {
+        'clave': clave or '', 'proveedor': proveedor or '', 'manual': bool(manual),
         'nombre': firmante.get('nombre') or '', 'cuil': firmante.get('cuil') or '',
         'cargo': firmante.get('cargo') or '', 'grupo': mes or '',
         'carpeta': carpeta or '', 'archivo': archivo or '', 'comprobante': comprobante or '',
@@ -241,12 +263,13 @@ def _fila_detalle(firmante, mes, carpeta, archivo, comprobante, dev, importe_fac
 def _consumo_por_firmante(grupos):
     """
     Filas de detalle de la hoja 'Consumo por firmante' (una por factura auditada).
-    El valor inicial de ¿Computa? es 'Sí' solo si: el lote fue APROBADO, hay un único firmante
-    legible con fecha de firma, la factura figura en SUAF en un único devengado con importe
-    legible y ese devengado no fue computado antes. Se puede corregir a mano en el Excel.
+    ¿Computa? = Sí si: hay un único firmante legible con fecha de firma, la factura figura en
+    SUAF en un único devengado con importe legible, el devengado no se computó antes y, salvo
+    decisión manual guardada en la plataforma, el lote fue APROBADO.
     El importe es el de SUAF; el mes lo define la fecha de firma.
     """
     detalle, ya_computados = [], set()
+    decisiones = reg.decisiones()
     for carpeta, cruce in grupos:
         for item in cruce:
             conf = item.get('conformantes') or []
@@ -256,45 +279,48 @@ def _consumo_por_firmante(grupos):
             mes = _mes_de_fecha(firmante.get('fecha_firma'))
             dev = devs[0] if len(devs) == 1 else None
 
-            motivo = None
-            if item.get('estado_lote') != 'APROBADO':
-                motivo = f"Lote {item.get('estado_lote') or 'sin estado'}: no pasó los controles"
-            elif len(conf) == 0:
-                motivo = 'Sin firmante legible'
+            impedimento = None
+            if len(conf) == 0:
+                impedimento = 'Sin firmante legible'
             elif len(conf) > 1:
-                motivo = 'Más de un firmante: no se asigna el consumo'
+                impedimento = 'Más de un firmante: no se asigna el consumo'
             elif not firmante.get('nombre'):
-                motivo = 'Firmante sin nombre'
+                impedimento = 'Firmante sin nombre'
             elif mes is None:
-                motivo = 'Sin fecha de firma legible'
+                impedimento = 'Sin fecha de firma legible'
             elif not suaf.get('suaf_cargado', True):
-                motivo = 'Reporte SUAF no cargado'
+                impedimento = 'Reporte SUAF no cargado'
             elif not devs:
-                motivo = 'No figura en SUAF'
+                impedimento = 'No figura en SUAF'
             elif len(devs) > 1:
-                motivo = 'Figura en varios devengados: revisar'
+                impedimento = 'Figura en varios devengados: revisar'
             elif dev.get('importes_ilegibles') or dev.get('importe_total') is None:
-                motivo = 'Importe SUAF ilegible'
-            elif dev['nro_devengado'] in ya_computados:
-                motivo = 'Devengado ya computado (factura repetida)'
-
-            computa = motivo is None
+                impedimento = 'Importe SUAF ilegible'
+            motivo_auto = (None if item.get('estado_lote') == 'APROBADO'
+                           else f"Lote {item.get('estado_lote') or 'sin estado'}: no pasó los controles")
+            clave = clave_factura(item.get('nro_comprobante'), item.get('cuit'))
+            dec = decisiones.get(clave)
+            computa, motivo = _resolver_computa(impedimento, motivo_auto, dec)
+            if computa and dev['nro_devengado'] in ya_computados:
+                computa, motivo = False, 'Devengado ya computado (factura repetida)'
             if computa:
                 ya_computados.add(dev['nro_devengado'])
             fechas = [parsear_fecha(f) for f in (dev.get('fechas_conformacion') or [])] if dev else []
             fechas = [f for f in fechas if f]
             detalle.append(_fila_detalle(firmante, mes, carpeta, item.get('archivo'),
                                          item.get('nro_comprobante'), dev, item.get('monto'),
-                                         computa, motivo, max(fechas) if fechas else None))
+                                         computa, motivo, max(fechas) if fechas else None,
+                                         clave, item.get('razon_social'), bool(dec)))
     return detalle
 
 
-def _escribir_consumo(ws, fila_ini, detalle, con_mes, etiqueta_grupo):
+def _escribir_consumo(ws, fila_ini, detalle, con_mes, etiqueta_grupo, topes=None):
     """
     Escribe, desde fila_ini: (1) acumulado por firmante, (2) acumulado por firmante y objeto del
     gasto y (3) el detalle de facturas con ¿Computa? editable (+ detalle por objeto).
     Los acumulados son fórmulas sobre el detalle: al cambiar un Sí/No se recalculan solos.
-    con_mes=True: se agrupa por firmante y mes (y hay columnas de tope y saldo).
+    con_mes=True: se agrupa por firmante y mes; False: un solo período (la ventana).
+    topes: {cargo: {...}} de la plataforma; el tope de cada firmante sale de su cargo.
     """
     hf, hfill, af, rf, brd = _estilos()
     pesos = '"$"#,##0.00'
@@ -339,11 +365,8 @@ def _escribir_consumo(ws, fila_ini, detalle, con_mes, etiqueta_grupo):
     hE = f"$E${r_h1}:$E${r_h2}"; hF = f"$F${r_h1}:$F${r_h2}"
 
     # ---- (1) acumulado por firmante ----
-    if con_mes:
-        enc1 = ["Firmante", "CUIL", "Cargo", "Mes", "Facturas computadas", "Total consumido (SUAF)",
-                "Tope mensual", "Saldo"]
-    else:
-        enc1 = ["Firmante", "CUIL", "Cargo", "Período", "Facturas computadas", "Total consumido (SUAF)"]
+    enc1 = ["Firmante", "CUIL", "Cargo", "Mes" if con_mes else "Período", "Facturas computadas",
+            "Total consumido (SUAF)", "Tope (por cargo)", "Saldo"]
     encabezado(r_t1_enc, enc1)
     r = r_t1_ini
     for nombre, grupo in claves1:
@@ -361,10 +384,10 @@ def _escribir_consumo(ws, fila_ini, detalle, con_mes, etiqueta_grupo):
         ws.cell(row=r, column=5, value=f'=SUMPRODUCT({crit}*({J}="Sí"))')
         c = ws.cell(row=r, column=6, value=f'=SUMPRODUCT({crit}*({J}="Sí")*{H})')
         c.number_format = pesos
-        if con_mes:
-            ws.cell(row=r, column=7).fill = amarillo
-            ws.cell(row=r, column=7).number_format = pesos
-            ws.cell(row=r, column=8, value=f'=IF(G{r}="","",G{r}-F{r})').number_format = pesos
+        tope = reg.tope_de(cargos, topes or {})
+        ws.cell(row=r, column=7, value=tope).fill = amarillo
+        ws.cell(row=r, column=7).number_format = pesos
+        ws.cell(row=r, column=8, value=f'=IF(G{r}="","",G{r}-F{r})').number_format = pesos
         for col in range(1, len(enc1) + 1):
             ws.cell(row=r, column=col).border = brd
         r += 1
@@ -490,12 +513,12 @@ def _hoja_consumo_firmante(wb, grupos):
     nota = Font(italic=True, size=9, color="555555")
     notas = [
         "Se suma el importe de SUAF de las facturas que figuran en SUAF y cuyo lote fue APROBADO. El mes es el de la fecha de firma.",
-        "Incluye solo lo auditado en esta corrida. Cada devengado se cuenta una sola vez. Corrección manual: columna ¿Computa? del detalle.",
-        "Tope mensual: completar a mano en la columna G; el saldo (tope − consumido) se calcula solo. Una fila sin firmante legible no suma aunque se ponga Sí.",
+        "Incluye solo lo auditado en esta corrida. Cada devengado se cuenta una sola vez. ¿Computa? trae las decisiones guardadas en la plataforma.",
+        "Tope: sale de los topes por cargo de la plataforma. Los cambios hechos en ESTE archivo (¿Computa?, tope) no se guardan: para que valgan para todos, hacelos en la plataforma.",
     ]
     for i, t in enumerate(notas, 2):
         ws.cell(row=i, column=1, value=t).font = nota
-    _escribir_consumo(ws, 6, _consumo_por_firmante(grupos), True, '')
+    _escribir_consumo(ws, 6, _consumo_por_firmante(grupos), True, '', reg.topes())
 
 
 # ---------- Últimos 30 días ----------
@@ -514,11 +537,14 @@ def _detalle_30_dias(hoy):
     desde = hoy - timedelta(days=VENTANA_DIAS - 1)
     meta = almacen_suaf.meta_reporte()
     entradas = registro_firmantes.entradas()        # la auditoría más nueva primero
+    decisiones = reg.decisiones()
     detalle, fuera, vistos = [], 0, set()
     sin_dev = {'nro_devengado': '', 'importe_total': None, 'importe_por_objeto': []}
     for e in entradas:
         firmante = {'nombre': e['firmante'], 'cuil': e.get('cuil'), 'cargo': e.get('cargo')}
         args = (firmante, '', e.get('carpeta'), e.get('archivo'), e.get('nro_comprobante'))
+        dec = decisiones.get(e['clave'])
+        extra = {'clave': e['clave'], 'proveedor': e.get('proveedor'), 'manual': bool(dec)}
         cruce = almacen_suaf.buscar_comprobante(e.get('nro_comprobante'), e.get('cuit')) if meta else {}
         devs = cruce.get('devengados') or []
         if len(devs) != 1:
@@ -533,7 +559,8 @@ def _detalle_30_dias(hoy):
                 motivo = 'Figura en varios devengados: revisar'
             else:
                 motivo = 'Todavía no figura en el reporte SUAF cargado'
-            detalle.append(_fila_detalle(*args, sin_dev, e.get('monto_factura'), False, motivo))
+            _, motivo = _resolver_computa(motivo, None, dec)
+            detalle.append(_fila_detalle(*args, sin_dev, e.get('monto_factura'), False, motivo, **extra))
             continue
         dev = devs[0]
         if dev['nro_devengado'] in vistos:      # misma factura registrada dos veces
@@ -542,21 +569,18 @@ def _detalle_30_dias(hoy):
         fechas = sorted(f for f in (parsear_fecha(x) for x in dev.get('fechas_conformacion') or []) if f)
         if not fechas:
             detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), False,
-                                         'Sin fecha de conformación en SUAF'))
+                                         'Sin fecha de conformación en SUAF', **extra))
             continue
         fecha = fechas[-1]
         if not (desde <= fecha <= hoy):
             fuera += 1
             continue
-        motivo, computa = '', bool(e.get('computa'))
-        if not computa:
-            motivo = f"Lote {e.get('estado_lote') or 'sin estado'} al auditar"
-        if dev.get('importes_ilegibles'):
-            motivo = (motivo + '; ' if motivo else '') + 'Importe SUAF ilegible'
-            computa = False
+        motivo_auto = None if e.get('computa') else f"Lote {e.get('estado_lote') or 'sin estado'} al auditar"
+        impedimento = 'Importe SUAF ilegible' if dev.get('importes_ilegibles') else None
+        computa, motivo = _resolver_computa(impedimento, motivo_auto, dec)
         if len(fechas) > 1:
             motivo = (motivo + '; ' if motivo else '') + 'Varias fechas de conformación: se usó la última'
-        detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), computa, motivo, fecha))
+        detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), computa, motivo, fecha, **extra))
     info = {
         'hoy': hoy, 'desde': desde, 'fuera_de_ventana': fuera, 'registrados': len(entradas),
         'reporte_cargado': bool(meta),
@@ -568,17 +592,21 @@ def _detalle_30_dias(hoy):
 
 
 def _resumen_30_dias(hoy=None):
-    """Totales por firmante y por objeto (solo filas con ¿Computa? = Sí) para la pantalla."""
+    """Totales por firmante (con tope y saldo) y por objeto, más el detalle de facturas de la
+    ventana para poder marcar ¿Computa? desde la pantalla."""
     hoy = hoy or date.today()
     detalle, info = _detalle_30_dias(hoy)
+    tabla_topes = reg.topes()
     por_firmante, por_objeto = {}, {}
     for d in detalle:
-        if d['computa'] != 'Sí' or not d['nombre']:
+        if not d['nombre']:
             continue
         f = por_firmante.setdefault(d['nombre'], {'nombre': d['nombre'], 'cuil': d['cuil'],
                                                     'cargos': [], 'facturas': 0, 'total': 0.0})
         if d['cargo'] and d['cargo'] not in f['cargos']:
             f['cargos'].append(d['cargo'])
+        if d['computa'] != 'Sí':
+            continue
         f['facturas'] += 1
         f['total'] += float(d['importe_suaf'] or 0)
         for o in d['objetos']:
@@ -587,14 +615,28 @@ def _resumen_30_dias(hoy=None):
                                            'nombre_objeto': o.get('nombre') or '', 'facturas': 0, 'total': 0.0})
             po['facturas'] += 1
             po['total'] += float(o['importe'])
+    firmantes = []
+    for v in sorted(por_firmante.values(), key=lambda x: x['nombre']):
+        tope = reg.tope_de(v['cargos'], tabla_topes)
+        total = round(v['total'], 2)
+        firmantes.append({**v, 'total': total, 'tope': tope,
+                          'saldo': round(tope - total, 2) if tope is not None else None})
+    facturas = [{
+        'clave': d['clave'], 'firmante': d['nombre'], 'cargo': d['cargo'], 'proveedor': d['proveedor'],
+        'comprobante': d['comprobante'], 'devengado': d['devengado'], 'importe_suaf': d['importe_suaf'],
+        'importe_factura': d['importe_factura'],
+        'fecha_conf': d['fecha_conf'].strftime('%d/%m/%Y') if d['fecha_conf'] else '',
+        'computa': d['computa'] == 'Sí', 'motivo': d['motivo'], 'manual': d['manual'],
+        'se_puede_sumar': bool(d['devengado']) and d['importe_suaf'] is not None,
+    } for d in sorted(detalle, key=lambda d: (d['nombre'], d['fecha_conf'] or date.min))]
     return {
         'desde': info['desde'].strftime('%d/%m/%Y'), 'hasta': hoy.strftime('%d/%m/%Y'),
         'dias': VENTANA_DIAS, 'registrados': info['registrados'],
         'reporte_cargado': info['reporte_cargado'], 'reporte_nombre': info['reporte_nombre'],
         'reporte_fecha_carga': info['reporte_fecha_carga'], 'reporte_es_de_hoy': info['reporte_es_de_hoy'],
         'facturas_en_ventana': len(detalle),
-        'firmantes': sorted(({**v, 'cargos': v['cargos'], 'total': round(v['total'], 2)}
-                             for v in por_firmante.values()), key=lambda x: x['nombre']),
+        'firmantes': firmantes,
+        'facturas': facturas,
         'objetos': sorted(({**v, 'total': round(v['total'], 2)} for v in por_objeto.values()),
                           key=lambda x: (x['nombre'], x['objeto'])),
     }
@@ -623,9 +665,10 @@ def _hoja_30_dias(wb, hoy=None):
             ws['A4'] = "ATENCIÓN: el reporte SUAF cargado no es de hoy; puede faltar lo conformado en los últimos días."
             ws['A4'].font = aviso
     ws['A5'] = (f"Solo incluye facturas auditadas alguna vez en Gatekeeper ({info['registrados']} facturas con firmante registrado; "
-                f"{info['fuera_de_ventana']} fuera de la ventana). Corrección manual: columna ¿Computa? del detalle.")
+                f"{info['fuera_de_ventana']} fuera de la ventana). ¿Computa? y topes traen lo guardado en la plataforma; "
+                f"los cambios hechos en este archivo no se guardan.")
     ws['A5'].font = nota
-    _escribir_consumo(ws, 7, detalle, False, periodo)
+    _escribir_consumo(ws, 7, detalle, False, periodo, reg.topes())
 
 
 # ============================================================
@@ -1178,6 +1221,50 @@ def cargar_suaf():
 def consumo_30_dias():
     """Resumen de los últimos 30 días por firmante (para la pantalla)."""
     return jsonify(_resumen_30_dias())
+
+
+@app.route('/api/computa', methods=['POST'])
+def marcar_computa():
+    """Guarda para todos si una factura computa o no (valor: 'si', 'no' o 'auto')."""
+    datos = request.get_json(silent=True) or {}
+    valor = {'si': True, 'no': False, 'auto': None}.get(datos.get('valor'), 'invalido')
+    if valor == 'invalido':
+        return jsonify({'error': 'Valor no válido.'}), 400
+    try:
+        reg.decidir(datos.get('clave'), valor, auth.usuario_actual())
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    return jsonify({'ok': True})
+
+
+@app.route('/api/topes')
+def ver_topes():
+    """Topes por cargo cargados y cargos conocidos (para completar los que faltan)."""
+    t = reg.topes()
+    cargos = sorted(set(reg.cargos_conocidos()) | set(t))
+    return jsonify({
+        'puede_editar': bool(g.usuario['es_admin']),
+        'cargos': [{'cargo': c, 'tope': (t.get(c) or {}).get('tope'),
+                    'usuario': (t.get(c) or {}).get('usuario'),
+                    'fecha': t[c]['fecha'].strftime('%d/%m/%Y') if c in t and t[c].get('fecha') else ''}
+                   for c in cargos],
+    })
+
+
+@app.route('/api/topes', methods=['POST'])
+@auth.solo_admin
+def guardar_tope():
+    datos = request.get_json(silent=True) or {}
+    tope = datos.get('tope')
+    try:
+        if tope in ('', None):
+            tope = None
+        else:
+            tope = float(str(tope).replace('.', '').replace(',', '.')) if isinstance(tope, str) else float(tope)
+        cargo = reg.guardar_tope(datos.get('cargo'), tope, auth.usuario_actual())
+    except (TypeError, ValueError) as e:
+        return jsonify({'error': str(e) if isinstance(e, ValueError) and str(e) else 'Tope no válido.'}), 400
+    return jsonify({'ok': True, 'cargo': cargo})
 
 
 @app.route('/api/consumo30/exportar')

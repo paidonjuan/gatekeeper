@@ -121,6 +121,25 @@ facturas_firmadas = Table(
     Column('auditoria_id', Text),
 )
 
+# Decisión manual de cada factura: computa o no en el consumo del firmante. Si no hay fila,
+# vale el criterio automático (lote APROBADO). La ve todo el equipo.
+decisiones_computa = Table(
+    'decisiones_computa', metadata,
+    Column('clave', String(80), primary_key=True),      # misma clave que facturas_firmadas
+    Column('computa', Boolean, nullable=False),
+    Column('usuario', Text),
+    Column('fecha', DateTime, nullable=False, default=datetime.now),
+)
+
+# Tope de consumo por cargo (parámetro editable). Cargo normalizado: mayúsculas, sin tildes.
+topes_cargo = Table(
+    'topes_cargo', metadata,
+    Column('cargo', String(200), primary_key=True),
+    Column('tope', Float, nullable=False),
+    Column('usuario', Text),
+    Column('fecha', DateTime, nullable=False, default=datetime.now),
+)
+
 # Marcas de mantenimiento (por ejemplo, migraciones ya hechas).
 sistema = Table(
     'sistema', metadata,
