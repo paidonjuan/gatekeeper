@@ -46,7 +46,7 @@ def normalizar_monto(monto_raw):
     separadores, el que aparece último es el decimal. Un solo separador conserva el
     criterio anterior (coma = decimal, punto = decimal), salvo que se repita
     (1.234.567 / 1,234,567 = miles)."""
-    if not monto_raw:
+    if monto_raw is None or str(monto_raw).strip() == '':
         return None
     monto_str = re.sub(r'[$\s]', '', str(monto_raw))
     if ',' in monto_str and '.' in monto_str:
@@ -506,8 +506,9 @@ def _detalle_firmantes(filepath):
 
 
 def verificar_firma_digital_real(filepath):
-    """Detecta la firma digital y agrega 'firmantes_detalle' (nombre, cargo, CUIL, fecha).
-    Los campos que ya existían (firmantes, fechas_firma, ...) no cambian."""
+    """Detecta la presencia de firma digital (embebida o sello e-Expediente CBA) y agrega
+    'firmantes_detalle' (nombre, cargo, CUIL, fecha). No realiza validación criptográfica de
+    cadena de certificados ni integridad de hash; los campos existentes no cambian."""
     resultado = _verificar_firma_base(filepath)
     try:
         resultado["firmantes_detalle"] = _detalle_firmantes(filepath) if resultado["tiene_firma"] else []
@@ -727,11 +728,11 @@ def extraer_datos_factura(texto):
     if match:
         datos["cuit"] = normalizar_cuit(match.group(1))
 
-    # Monto: buscar TOTAL explícito, tomar el último
+    # Monto: buscar TOTAL explícito, tomar el último positivo
     matches = re.findall(r'TOTAL[:\s]*\$?\s*([\d.,]+)', texto, re.IGNORECASE)
     if matches:
         montos = [normalizar_monto(m) for m in matches]
-        montos = [m for m in montos if m is not None and m > 100]
+        montos = [m for m in montos if m is not None and m > 0]
         if montos:
             datos["monto"] = montos[-1]
 
@@ -739,7 +740,7 @@ def extraer_datos_factura(texto):
         matches = re.findall(r'\$?\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2}))', texto)
         if matches:
             montos = [normalizar_monto(m) for m in matches]
-            montos = [m for m in montos if m is not None and m > 1000]
+            montos = [m for m in montos if m is not None and m > 100]
             if montos:
                 datos["monto"] = montos[-1]
 
@@ -1012,7 +1013,9 @@ def procesar_carpeta(carpeta_path):
         "OTROS": []
     }
 
-    archivos_pdf = sorted(carpeta.glob("*.pdf"))
+    archivos_pdf = sorted(
+        p for p in carpeta.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"
+    )
     logger.info(f"Procesando carpeta: {carpeta} ({len(archivos_pdf)} PDFs)")
 
     for archivo in archivos_pdf:

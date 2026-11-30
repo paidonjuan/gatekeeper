@@ -52,7 +52,7 @@ class RegistroFirmantes:
         clave = clave_factura(nro_comprobante, cuit)
         if not clave or not firmante:
             return False
-        fecha = _a_fecha(fecha_auditoria) or datetime.now().replace(microsecond=0)
+        fecha = _a_fecha(fecha_auditoria) or db.ahora_ar()
         fila = {
             'clave': clave,
             'nro_comprobante': nro_comprobante or '',
@@ -74,16 +74,17 @@ class RegistroFirmantes:
         t = db.facturas_firmadas
         try:
             with db.engine.begin() as cx:
-                previa = cx.execute(select(t.c.fecha_auditoria).where(t.c.clave == clave)).first()
-                if previa is not None:
-                    if previa.fecha_auditoria and previa.fecha_auditoria > fecha:
-                        return False          # ya hay una auditoría más nueva de esta factura
-                    cx.execute(t.delete().where(t.c.clave == clave))
-                cx.execute(t.insert().values(**fila))
+                stmt = db.dialect_insert(cx, t).values(**fila)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=['clave'],
+                    set_={k: v for k, v in fila.items() if k != 'clave'},
+                    where=(t.c.fecha_auditoria <= fecha),
+                )
+                res = cx.execute(stmt)
+                return bool(res.rowcount)
         except Exception as e:
             logger.error("No se pudo guardar el firmante de la factura %s: %s", clave, e)
             return False
-        return True
 
     def registrar_cruce(self, cruce, carpeta=None, usuario=None, auditoria_id=None,
                         fecha_auditoria=None):
@@ -149,8 +150,10 @@ class RegistroFirmantes:
             for carpeta, cruce in grupos:
                 n += self.registrar_cruce(cruce, carpeta, a.usuario, a.id, a.fecha)
         with db.engine.begin() as cx:
-            cx.execute(db.sistema.insert().values(clave=marca,
-                                                  valor=datetime.now().isoformat(timespec='seconds')))
+            stmt = db.dialect_insert(cx, db.sistema).values(
+                clave=marca, valor=db.ahora_ar().isoformat(timespec='seconds')
+            ).on_conflict_do_nothing(index_elements=['clave'])
+            cx.execute(stmt)
         logger.info("Registro por factura armado: %d altas/actualizaciones", n)
         return n
 
@@ -178,10 +181,17 @@ def decidir(clave, computa, usuario):
         if not cx.execute(select(db.facturas_firmadas.c.clave)
                           .where(db.facturas_firmadas.c.clave == clave)).first():
             raise ValueError('Esa factura no está en el registro de firmantes.')
-        cx.execute(t.delete().where(t.c.clave == clave))
-        if computa is not None:
-            cx.execute(t.insert().values(clave=clave, computa=bool(computa), usuario=usuario,
-                                         fecha=datetime.now().replace(microsecond=0)))
+        if computa is None:
+            cx.execute(t.delete().where(t.c.clave == clave))
+        else:
+            ahora = db.ahora_ar()
+            stmt = db.dialect_insert(cx, t).values(
+                clave=clave, computa=bool(computa), usuario=usuario, fecha=ahora
+            ).on_conflict_do_update(
+                index_elements=['clave'],
+                set_={'computa': bool(computa), 'usuario': usuario, 'fecha': ahora},
+            )
+            cx.execute(stmt)
     logger.info("%s marcó la factura %s como %s", usuario, clave,
                 {True: 'computa', False: 'no computa', None: 'automático'}[computa])
 
@@ -212,10 +222,17 @@ def guardar_tope(cargo, tope, usuario):
             raise ValueError('El tope no puede ser negativo.')
     t = db.topes_cargo
     with db.engine.begin() as cx:
-        cx.execute(t.delete().where(t.c.cargo == c))
-        if tope is not None:
-            cx.execute(t.insert().values(cargo=c, tope=tope, usuario=usuario,
-                                         fecha=datetime.now().replace(microsecond=0)))
+        if tope is None:
+            cx.execute(t.delete().where(t.c.cargo == c))
+        else:
+            ahora = db.ahora_ar()
+            stmt = db.dialect_insert(cx, t).values(
+                cargo=c, tope=tope, usuario=usuario, fecha=ahora
+            ).on_conflict_do_update(
+                index_elements=['cargo'],
+                set_={'tope': tope, 'usuario': usuario, 'fecha': ahora},
+            )
+            cx.execute(stmt)
     logger.info("%s fijó el tope de %s en %s", usuario, c, tope)
     return c
 

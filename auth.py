@@ -7,10 +7,12 @@ Usuarios y login del Gatekeeper.
 - El primer administrador se crea con:  python usuarios.py crear <usuario> --admin
 """
 
+import hmac
 import logging
+import secrets
 import time
-from datetime import datetime
 from functools import wraps
+from threading import Lock
 
 from flask import (Blueprint, abort, g, jsonify, redirect, render_template, request, session,
                    url_for)
@@ -25,11 +27,74 @@ bp = Blueprint('auth', __name__)
 
 LARGO_MINIMO_CLAVE = 8
 RUTAS_LIBRES = {'auth.login', 'static', 'salud'}
+METODOS_MUTANTES = {'POST', 'PUT', 'PATCH', 'DELETE'}
 
-# Freno simple contra adivinar contraseñas: 5 intentos fallidos -> 5 minutos de espera.
+# Freno contra fuerza bruta: 5 intentos fallidos por (IP, usuario) o 20 por IP -> 5 min de espera.
 _fallidos = {}
+_fallidos_ip = {}
+_fallidos_lock = Lock()
 MAX_FALLIDOS = 5
+MAX_FALLIDOS_IP = 20
 ESPERA_SEGUNDOS = 300
+
+
+def _ip_cliente():
+    xff = (request.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
+    return xff or request.remote_addr or 'desconocida'
+
+
+def _purgar_fallidos(mapa, ahora):
+    vencidas = [k for k, (_, desde) in mapa.items() if ahora - desde >= ESPERA_SEGUNDOS]
+    for k in vencidas:
+        mapa.pop(k, None)
+
+
+def _esta_bloqueado(ip, usuario):
+    ahora = time.time()
+    with _fallidos_lock:
+        if len(_fallidos) > 500:
+            _purgar_fallidos(_fallidos, ahora)
+        if len(_fallidos_ip) > 500:
+            _purgar_fallidos(_fallidos_ip, ahora)
+        for mapa, clave, limite in ((_fallidos, (ip, usuario), MAX_FALLIDOS),
+                                    (_fallidos_ip, ip, MAX_FALLIDOS_IP)):
+            intentos, desde = mapa.get(clave, (0, 0))
+            if intentos >= limite and ahora - desde < ESPERA_SEGUNDOS:
+                return True
+            if intentos and ahora - desde >= ESPERA_SEGUNDOS:
+                mapa.pop(clave, None)
+    return False
+
+
+def _registrar_fallo(ip, usuario):
+    ahora = time.time()
+    with _fallidos_lock:
+        for mapa, clave, limite in ((_fallidos, (ip, usuario), MAX_FALLIDOS),
+                                    (_fallidos_ip, ip, MAX_FALLIDOS_IP)):
+            intentos, desde = mapa.get(clave, (0, 0))
+            if ahora - desde >= ESPERA_SEGUNDOS or intentos >= limite:
+                intentos = 0
+            mapa[clave] = (intentos + 1, ahora)
+
+
+def _limpiar_fallos(ip, usuario):
+    with _fallidos_lock:
+        _fallidos.pop((ip, usuario), None)
+
+
+def obtener_csrf_token():
+    """Devuelve el token CSRF de la sesión actual (creándolo si aún no existe)."""
+    token = session.get('csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['csrf_token'] = token
+    return token
+
+
+def _csrf_valido():
+    esperado = session.get('csrf_token')
+    recibido = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token') or ''
+    return bool(esperado and recibido and hmac.compare_digest(str(esperado), str(recibido)))
 
 
 # ============================================================
@@ -54,7 +119,7 @@ def crear_usuario(usuario, nombre, clave, es_admin=False):
         cx.execute(db.usuarios.insert().values(
             usuario=usuario, nombre=(nombre or usuario).strip(),
             clave_hash=generate_password_hash(clave), es_admin=bool(es_admin), activo=True,
-            creado=datetime.now().replace(microsecond=0)))
+            creado=db.ahora_ar()))
     return usuario
 
 
@@ -89,11 +154,12 @@ def cantidad_admins_activos():
 # ============================================================
 
 def proteger(app):
-    """Exige login en todas las rutas salvo login, archivos estáticos y /salud."""
+    """Exige login en todas las rutas salvo login, archivos estáticos y /salud, y valida CSRF."""
 
     @app.before_request
     def _exigir_login():
         g.usuario = None
+        g.csrf_error = False
         nombre = session.get('usuario')
         if nombre:
             u = buscar_usuario(nombre)
@@ -105,10 +171,18 @@ def proteger(app):
             if request.path.startswith('/api/'):
                 return jsonify({'error': 'Tu sesión terminó. Volvé a ingresar.', 'login': True}), 401
             return redirect(url_for('auth.login', siguiente=request.path))
+        if request.method in METODOS_MUTANTES and request.endpoint != 'static':
+            if not _csrf_valido():
+                if request.path.startswith('/api/'):
+                    return jsonify({'error': 'Token de seguridad inválido. Recargá la página e intentá de nuevo.'}), 403
+                if request.endpoint == 'auth.login':
+                    g.csrf_error = True
+                else:
+                    abort(403)
 
     @app.context_processor
     def _usuario_en_plantillas():
-        return {'usuario_actual': g.get('usuario')}
+        return {'usuario_actual': g.get('usuario'), 'csrf_token': obtener_csrf_token()}
 
 
 def usuario_actual():
@@ -136,27 +210,31 @@ def login():
     if not siguiente.startswith('/') or siguiente.startswith('//'):
         siguiente = '/'
     if request.method == 'POST':
-        usuario = (request.form.get('usuario') or '').strip().lower()
-        clave = request.form.get('clave') or ''
-        intentos, desde = _fallidos.get(usuario, (0, 0))
-        if intentos >= MAX_FALLIDOS and time.time() - desde < ESPERA_SEGUNDOS:
-            error = 'Demasiados intentos fallidos. Esperá unos minutos y probá de nuevo.'
+        if g.get('csrf_error'):
+            error = 'La sesión del formulario venció. Volvé a ingresar tus datos.'
         else:
-            u = buscar_usuario(usuario)
-            if u and u['activo'] and check_password_hash(u['clave_hash'], clave):
-                _fallidos.pop(usuario, None)
-                session.clear()
-                session.permanent = True
-                session['usuario'] = u['usuario']
-                _cambiar(u['usuario'], ultimo_ingreso=datetime.now().replace(microsecond=0))
-                logger.info("Ingresó %s", u['usuario'])
-                return redirect(siguiente)
-            _fallidos[usuario] = (intentos + 1 if intentos < MAX_FALLIDOS else 1, time.time())
-            error = 'Usuario o contraseña incorrectos.'
+            usuario = (request.form.get('usuario') or '').strip().lower()
+            clave = request.form.get('clave') or ''
+            ip = _ip_cliente()
+            if _esta_bloqueado(ip, usuario):
+                error = 'Demasiados intentos fallidos. Esperá unos minutos y probá de nuevo.'
+            else:
+                u = buscar_usuario(usuario)
+                if u and u['activo'] and check_password_hash(u['clave_hash'], clave):
+                    _limpiar_fallos(ip, usuario)
+                    session.clear()
+                    session.permanent = True
+                    session['usuario'] = u['usuario']
+                    session['csrf_token'] = secrets.token_urlsafe(32)
+                    _cambiar(u['usuario'], ultimo_ingreso=db.ahora_ar())
+                    logger.info("Ingresó %s", u['usuario'])
+                    return redirect(siguiente)
+                _registrar_fallo(ip, usuario)
+                error = 'Usuario o contraseña incorrectos.'
     return render_template('login.html', error=error, siguiente=siguiente)
 
 
-@bp.route('/logout')
+@bp.route('/logout', methods=['POST'])
 def logout():
     session.clear()
     return redirect(url_for('auth.login'))

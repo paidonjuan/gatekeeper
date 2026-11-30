@@ -6,6 +6,7 @@
   {% if mensaje %}<div class="msg ok">{{ mensaje }}</div>{% endif %}
   {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
   <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Contraseña actual</label><input type="password" name="actual" autocomplete="current-password" required>
     <label>Contraseña nueva</label><input type="password" name="nueva" autocomplete="new-password" required>
     <label>Repetir contraseña nueva</label><input type="password" name="repetir" autocomplete="new-password" required>

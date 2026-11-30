@@ -161,6 +161,7 @@ def validar_nivel2_identidad(datos_carpeta: Dict) -> ResultadoValidacion:
     cuit_duee = duee.get("cuit")
     errores = []
     cuits_facturas = set()
+    facturas_sin_cuit = []
 
     for f in facturas:
         cuit_f = f.get("cuit")
@@ -168,17 +169,36 @@ def validar_nivel2_identidad(datos_carpeta: Dict) -> ResultadoValidacion:
             cuits_facturas.add(cuit_f)
             if cuit_duee and cuit_duee != cuit_f:
                 errores.append(f"CUIT {f.get('archivo', '')} ({cuit_f}) ≠ DUEE ({cuit_duee})")
+        else:
+            facturas_sin_cuit.append(f.get("archivo", "") or "?")
 
     if len(cuits_facturas) > 1:
-        errores.append(f"Facturas con distintos CUIT: {', '.join(cuits_facturas)}")
+        errores.append(f"Facturas con distintos CUIT: {', '.join(sorted(cuits_facturas))}")
 
-    detalles = {"cuit_duee": cuit_duee, "cuits_facturas": list(cuits_facturas)}
+    detalles = {
+        "cuit_duee": cuit_duee,
+        "cuits_facturas": sorted(cuits_facturas),
+        "facturas_sin_cuit": facturas_sin_cuit,
+    }
 
     if errores:
         return ResultadoValidacion(
             nivel="Nivel 2: Identidad y Referencia",
             estado=EstadoValidacion.RECHAZADO,
             mensaje="Inconsistencias de CUIT: " + "; ".join(errores),
+            detalles=detalles
+        )
+
+    if not cuit_duee or not cuits_facturas or facturas_sin_cuit:
+        faltan = []
+        if not cuit_duee:
+            faltan.append("DUEE")
+        if facturas_sin_cuit:
+            faltan.append(f"factura(s): {', '.join(facturas_sin_cuit)}")
+        return ResultadoValidacion(
+            nivel="Nivel 2: Identidad y Referencia",
+            estado=EstadoValidacion.ADVERTENCIA,
+            mensaje=f"No se pudo extraer el CUIT en {', '.join(faltan)} para validación completa",
             detalles=detalles
         )
 
@@ -228,7 +248,7 @@ def validar_nivel3_montos(datos_carpeta: Dict) -> ResultadoValidacion:
             detalles=detalles
         )
 
-    if monto_duee is None or suma_facturas is None:
+    if monto_duee is None or suma_facturas is None or monto_anexo is None:
         return ResultadoValidacion(
             nivel="Nivel 3: Validación Financiera",
             estado=EstadoValidacion.ADVERTENCIA,
@@ -400,6 +420,8 @@ def ejecutar_auditoria(datos_carpeta: Dict) -> ReporteAuditoria:
     validaciones.append(r2)
     if r2.estado == EstadoValidacion.RECHAZADO:
         return _rechazar(r2)
+    if r2.estado == EstadoValidacion.ADVERTENCIA:
+        estado_final = EstadoValidacion.ADVERTENCIA
 
     # Nivel 3: Montos
     r3 = validar_nivel3_montos(datos_carpeta)

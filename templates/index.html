@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>Gatekeeper v3.0 — Auditoría Pre-Visado</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -59,6 +60,8 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .user-bar { display:flex; justify-content:flex-end; gap:14px; align-items:center; padding:14px 4px 0; font-size:0.82em; color:var(--text-2); flex-wrap:wrap; }
 .user-bar a { color:var(--text-2); text-decoration:none; border-bottom:1px dotted var(--text-3); }
 .user-bar a:hover { color:var(--text-1); }
+.user-bar .logout-btn { background:none; border:0; border-bottom:1px dotted var(--text-3); color:var(--text-2); font:inherit; cursor:pointer; padding:0; }
+.user-bar .logout-btn:hover { color:var(--text-1); }
 .user-bar b { color:var(--text-1); font-weight:600; }
 .hist-excel { margin-left:12px; font-size:0.78em; color:var(--text-2); text-decoration:none; border:1px solid var(--glass-border); padding:3px 8px; border-radius:8px; white-space:nowrap; }
 .hist-excel:hover { color:var(--text-1); border-color:var(--glass-border-hover); }
@@ -252,7 +255,10 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
         <span>👤 <b>{{ usuario_actual.nombre or usuario_actual.usuario }}</b></span>
         <a href="/mi-clave">Mi contraseña</a>
         {% if usuario_actual.es_admin %}<a href="/usuarios">Usuarios</a>{% endif %}
-        <a href="/logout">Salir</a>
+        <form method="post" action="/logout" style="display:inline;margin:0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="logout-btn">Salir</button>
+        </form>
     </div>
     <header>
         <div class="logo-row">
@@ -309,7 +315,7 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
             <!-- TAB INDIVIDUAL -->
             <div class="tab-panel active" id="tp-ind">
                 <div class="upload-zone" id="dropZone"
-                     ondragover="ev.preventDefault();this.classList.add('drag-over')"
+                     ondragover="event.preventDefault();this.classList.add('drag-over')"
                      ondragleave="this.classList.remove('drag-over')"
                      ondrop="handleDrop(event)">
                     <input type="file" class="upload-input" id="fileInput" multiple accept=".pdf"
@@ -448,13 +454,24 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
 </div>
 
 <script>
-// Si la sesión venció, cualquier llamada a /api/ devuelve 401: se vuelve a la pantalla de ingreso.
+// Envía automáticamente el token CSRF en peticiones mutantes y redirige a /login ante 401.
 (function () {
     const fetchOriginal = window.fetch;
-    window.fetch = async function (...args) {
-        const resp = await fetchOriginal.apply(this, args);
+    const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    window.fetch = async function (input, init) {
+        const opts = Object.assign({}, init);
+        const method = (opts.method || 'GET').toUpperCase();
+        if (csrfMeta && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+            const headers = new Headers(opts.headers || {});
+            if (!headers.has('X-CSRF-Token')) {
+                headers.set('X-CSRF-Token', csrfMeta.content);
+            }
+            opts.headers = headers;
+        }
+        const resp = await fetchOriginal.call(this, input, opts);
         if (resp.status === 401) {
             window.location.href = '/login?siguiente=' + encodeURIComponent(location.pathname);
+            return new Promise(() => {});
         }
         return resp;
     };
@@ -509,7 +526,8 @@ function switchTab(tab, el) {
 // ===================== ARCHIVOS INDIVIDUAL =====================
 function handleFiles(fileList) {
     for (const f of fileList) {
-        if (f.type === 'application/pdf' && !selectedFiles.find(x => x.name === f.name)) {
+        const esPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+        if (esPdf && !selectedFiles.find(x => x.name === f.name)) {
             selectedFiles.push(f);
         }
     }
@@ -529,7 +547,7 @@ function renderFiles() {
             <div class="fi">
                 <div class="ficon">📄</div>
                 <div>
-                    <div class="fname">${f.name}</div>
+                    <div class="fname">${_esc(f.name)}</div>
                     <div class="fsize">${(f.size/1024).toFixed(0)} KB</div>
                 </div>
             </div>
@@ -609,7 +627,7 @@ function renderResultados(data) {
         const cls = v.estado === 'APROBADO' ? 'pass' : v.estado === 'ADVERTENCIA' ? 'warn' : 'fail';
         const ico = v.estado === 'APROBADO' ? '✅' : v.estado === 'ADVERTENCIA' ? '⚠️' : '❌';
         return `<div class="val-item ${cls}">
-            <div><div class="val-nivel">${v.nivel}</div><div class="val-msg">${v.mensaje}</div></div>
+            <div><div class="val-nivel">${_esc(v.nivel)}</div><div class="val-msg">${_esc(v.mensaje)}</div></div>
             <span>${ico}</span>
         </div>`;
     }).join('');
@@ -625,11 +643,11 @@ function renderResultados(data) {
 function docRow(tipo, archivo, prov, cuit, monto, ncomp, firma) {
     const montoStr = monto != null ? '$' + Number(monto).toLocaleString('es-AR', {minimumFractionDigits:2}) : '—';
     return `<tr>
-        <td><strong>${tipo}</strong></td>
-        <td style="color:var(--text-3);font-size:0.8em;font-family:var(--mono)">${archivo}</td>
-        <td>${prov}<br><span style="color:var(--text-3);font-size:0.78em;font-family:var(--mono)">${cuit}</span></td>
+        <td><strong>${_esc(tipo)}</strong></td>
+        <td style="color:var(--text-3);font-size:0.8em;font-family:var(--mono)">${_esc(archivo)}</td>
+        <td>${_esc(prov)}<br><span style="color:var(--text-3);font-size:0.78em;font-family:var(--mono)">${_esc(cuit)}</span></td>
         <td style="font-family:var(--mono)">${montoStr}</td>
-        <td style="font-family:var(--mono);font-size:0.82em">${ncomp}</td>
+        <td style="font-family:var(--mono);font-size:0.82em">${_esc(ncomp)}</td>
         <td style="font-size:0.82em">${firma}</td>
     </tr>`;
 }
@@ -673,7 +691,7 @@ function handleDropZip(ev) {
     ev.preventDefault();
     document.getElementById('dropZoneLote').classList.remove('drag-over');
     const f = ev.dataTransfer.files[0];
-    if (f && f.name.endsWith('.zip')) handleZip(f);
+    if (f && f.name.toLowerCase().endsWith('.zip')) handleZip(f);
 }
 
 function clearZip() {
@@ -724,10 +742,10 @@ function renderLote(resultados) {
         const monto = r.monto != null ? '$' + Number(r.monto).toLocaleString('es-AR', {minimumFractionDigits:2}) : '—';
         const detalle = ok ? monto : (r.motivo_rechazo || r.estado);
         return `<div class="lote-row">
-            <span style="font-weight:500">${r.carpeta}</span>
-            <span><span class="badge ${badgeCls}">${estadoTxt} ${r.estado}</span></span>
-            <span style="color:var(--text-2)">${r.proveedor||'—'}</span>
-            <span style="font-family:var(--mono);font-size:0.82em;color:${ok?'var(--text-1)':'var(--error)'}">${detalle}</span>
+            <span style="font-weight:500">${_esc(r.carpeta)}</span>
+            <span><span class="badge ${badgeCls}">${estadoTxt} ${_esc(r.estado)}</span></span>
+            <span style="color:var(--text-2)">${_esc(r.proveedor||'—')}</span>
+            <span style="font-family:var(--mono);font-size:0.82em;color:${ok?'var(--text-1)':'var(--error)'}">${_esc(detalle)}</span>
         </div>`;
     }).join('');
 
@@ -1041,7 +1059,7 @@ async function cargarHistorial() {
                     ${monto ? `<span style="margin-left:8px;color:var(--text-2);font-family:var(--mono);font-size:0.82em">${monto}</span>` : ''}
                 </div>
                 <div style="display:flex;align-items:center">
-                    <div class="hist-meta">${h.fecha||''} · ${_esc(h.modo||'')} · ${_esc(h.usuario||'')}</div>
+                    <div class="hist-meta">${_esc(h.fecha||'')} · ${_esc(h.modo||'')} · ${_esc(h.usuario||'')}</div>
                     ${h.excel ? `<a class="hist-excel" href="${h.excel}">⬇️ Excel</a>` : ''}
                 </div>
             </div>`;

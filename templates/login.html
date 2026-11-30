@@ -7,6 +7,7 @@
     <p class="sub">Auditoría Pre-Visado de DUEE · Ingresá con tu usuario</p>
     {% if error %}<div class="msg err">{{ error }}</div>{% endif %}
     <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="siguiente" value="{{ siguiente }}">
       <label for="usuario">Usuario</label>
       <input type="text" id="usuario" name="usuario" autocomplete="username" autofocus required>

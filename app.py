@@ -5,6 +5,7 @@ Versión 3.0 - Plataforma multiusuario: base de datos compartida (Supabase/Postg
 SQLite local), login de usuarios, historial permanente y reporte SUAF común a todos.
 """
 
+import io
 import os
 import re
 import logging
@@ -12,7 +13,6 @@ import tempfile
 import shutil
 import uuid
 import zipfile
-from pathlib import Path
 from datetime import datetime, date, timedelta
 
 from flask import Flask, render_template, request, jsonify, send_file, g
@@ -23,10 +23,9 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.formatting.rule import CellIsRule
 
-from extractor import procesar_documento, procesar_carpeta
+from extractor import procesar_carpeta
 from validador import ejecutar_auditoria, EstadoValidacion
 from suaf import almacen_suaf, ErrorSuaf, parsear_fecha
-from registro import registro_firmantes, clave_factura
 import registro as reg
 from sqlalchemy import select
 import db
@@ -45,7 +44,6 @@ logger = logging.getLogger("gatekeeper.app")
 
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024
-app.config['UPLOAD_FOLDER'] = tempfile.mkdtemp()
 
 _secret = os.environ.get('SECRET_KEY')
 if not _secret:
@@ -142,7 +140,7 @@ def _registrar_firmantes(cruce, carpeta=None, usuario=None, auditoria_id=None):
     Se registra aunque la factura todavía no figure en SUAF: el devengado se busca al emitir
     cada reporte, en el SUAF vigente."""
     try:
-        return registro_firmantes.registrar_cruce(cruce, carpeta, usuario, auditoria_id)
+        return reg.registro_firmantes.registrar_cruce(cruce, carpeta, usuario, auditoria_id)
     except Exception as e:
         logger.error(f"Error registrando firmantes: {e}", exc_info=True)
         return 0
@@ -244,7 +242,8 @@ def _resolver_computa(impedimento, motivo_auto, dec):
 
 
 def _fila_detalle(firmante, mes, carpeta, archivo, comprobante, dev, importe_factura,
-                  computa, motivo, fecha_conf=None, clave='', proveedor='', manual=False):
+                  computa, motivo, fecha_conf=None, clave='', proveedor='', manual=False,
+                  importe_ilegible=False):
     """Una fila del detalle de facturas (común a las hojas de consumo)."""
     return {
         'clave': clave or '', 'proveedor': proveedor or '', 'manual': bool(manual),
@@ -253,6 +252,7 @@ def _fila_detalle(firmante, mes, carpeta, archivo, comprobante, dev, importe_fac
         'carpeta': carpeta or '', 'archivo': archivo or '', 'comprobante': comprobante or '',
         'devengado': dev['nro_devengado'] if dev else '',
         'importe_suaf': dev['importe_total'] if dev else None,
+        'importe_ilegible': bool(importe_ilegible),
         'importe_factura': importe_factura,
         'computa': 'Sí' if computa else 'No', 'motivo': motivo or '',
         'objetos': (dev.get('importe_por_objeto') or []) if dev else [],
@@ -298,7 +298,7 @@ def _consumo_por_firmante(grupos):
                 impedimento = 'Importe SUAF ilegible'
             motivo_auto = (None if item.get('estado_lote') == 'APROBADO'
                            else f"Lote {item.get('estado_lote') or 'sin estado'}: no pasó los controles")
-            clave = clave_factura(item.get('nro_comprobante'), item.get('cuit'))
+            clave = reg.clave_factura(item.get('nro_comprobante'), item.get('cuit'))
             dec = decisiones.get(clave)
             computa, motivo = _resolver_computa(impedimento, motivo_auto, dec)
             if computa and dev['nro_devengado'] in ya_computados:
@@ -310,7 +310,8 @@ def _consumo_por_firmante(grupos):
             detalle.append(_fila_detalle(firmante, mes, carpeta, item.get('archivo'),
                                          item.get('nro_comprobante'), dev, item.get('monto'),
                                          computa, motivo, max(fechas) if fechas else None,
-                                         clave, item.get('razon_social'), bool(dec)))
+                                         clave, item.get('razon_social'), bool(dec),
+                                         bool(dev and dev.get('importes_ilegibles'))))
     return detalle
 
 
@@ -536,7 +537,7 @@ def _detalle_30_dias(hoy):
     """
     desde = hoy - timedelta(days=VENTANA_DIAS - 1)
     meta = almacen_suaf.meta_reporte()
-    entradas = registro_firmantes.entradas()        # la auditoría más nueva primero
+    entradas = reg.registro_firmantes.entradas()        # la auditoría más nueva primero
     decisiones = reg.decisiones()
     detalle, fuera, vistos = [], 0, set()
     sin_dev = {'nro_devengado': '', 'importe_total': None, 'importe_por_objeto': []}
@@ -580,7 +581,8 @@ def _detalle_30_dias(hoy):
         computa, motivo = _resolver_computa(impedimento, motivo_auto, dec)
         if len(fechas) > 1:
             motivo = (motivo + '; ' if motivo else '') + 'Varias fechas de conformación: se usó la última'
-        detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), computa, motivo, fecha, **extra))
+        detalle.append(_fila_detalle(*args, dev, e.get('monto_factura'), computa, motivo, fecha,
+                                     importe_ilegible=bool(dev.get('importes_ilegibles')), **extra))
     info = {
         'hoy': hoy, 'desde': desde, 'fuera_de_ventana': fuera, 'registrados': len(entradas),
         'reporte_cargado': bool(meta),
@@ -594,7 +596,7 @@ def _detalle_30_dias(hoy):
 def _resumen_30_dias(hoy=None):
     """Totales por firmante (con tope y saldo) y por objeto, más el detalle de facturas de la
     ventana para poder marcar ¿Computa? desde la pantalla."""
-    hoy = hoy or date.today()
+    hoy = hoy or db.hoy_ar()
     detalle, info = _detalle_30_dias(hoy)
     tabla_topes = reg.topes()
     por_firmante, por_objeto = {}, {}
@@ -627,7 +629,7 @@ def _resumen_30_dias(hoy=None):
         'importe_factura': d['importe_factura'],
         'fecha_conf': d['fecha_conf'].strftime('%d/%m/%Y') if d['fecha_conf'] else '',
         'computa': d['computa'] == 'Sí', 'motivo': d['motivo'], 'manual': d['manual'],
-        'se_puede_sumar': bool(d['devengado']) and d['importe_suaf'] is not None,
+        'se_puede_sumar': bool(d['devengado']) and d['importe_suaf'] is not None and not d.get('importe_ilegible'),
     } for d in sorted(detalle, key=lambda d: (d['nombre'], d['fecha_conf'] or date.min))]
     return {
         'desde': info['desde'].strftime('%d/%m/%Y'), 'hasta': hoy.strftime('%d/%m/%Y'),
@@ -644,7 +646,7 @@ def _resumen_30_dias(hoy=None):
 
 def _hoja_30_dias(wb, hoy=None):
     """Hoja 'Últimos 30 días': consumo de cada firmante según FECHA_CONFORMACION de SUAF."""
-    hoy = hoy or date.today()
+    hoy = hoy or db.hoy_ar()
     detalle, info = _detalle_30_dias(hoy)
     ws = wb.create_sheet("Últimos 30 días")
     ws['A1'] = "Consumo por firmante - últimos 30 días"
@@ -699,7 +701,7 @@ def generar_excel_consolidado(resultados_lotes, session_id):
     ws = wb.active
     ws.title = "Resumen"
     ws.merge_cells('A1:H1')
-    ws['A1'] = f"AUDITORÍA GATEKEEPER v2.1 - CONSOLIDADO - {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    ws['A1'] = f"AUDITORÍA GATEKEEPER v3.0 - CONSOLIDADO - {db.ahora_ar().strftime('%d/%m/%Y %H:%M')}"
     ws['A1'].font = Font(bold=True, size=14)
     ws['A1'].alignment = Alignment(horizontal='center')
 
@@ -835,9 +837,10 @@ def generar_excel_consolidado(resultados_lotes, session_id):
     _hoja_consumo_firmante(wb, _grupos_cruce)
     _hoja_30_dias(wb)
 
-    fp = os.path.join(app.config['UPLOAD_FOLDER'], f'consolidado_{session_id}.xlsx')
-    wb.save(fp)
-    return fp
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
 
 
 def generar_excel_individual(datos_extraidos, estado_final, session_id, cruce_suaf=None):
@@ -847,7 +850,7 @@ def generar_excel_individual(datos_extraidos, estado_final, session_id, cruce_su
     hf, hfill, af, rf, brd = _estilos()
 
     ws.merge_cells('A1:I1')
-    ws['A1'] = f"AUDITORÍA GATEKEEPER v2.1 - {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    ws['A1'] = f"AUDITORÍA GATEKEEPER v3.0 - {db.ahora_ar().strftime('%d/%m/%Y %H:%M')}"
     ws['A1'].font = Font(bold=True, size=14); ws['A1'].alignment = Alignment(horizontal='center')
 
     ws.merge_cells('A2:I2')
@@ -926,9 +929,10 @@ def generar_excel_individual(datos_extraidos, estado_final, session_id, cruce_su
     _hoja_consumo_firmante(wb, [(None, cruce_suaf or [])])
     _hoja_30_dias(wb)
 
-    fp = os.path.join(app.config['UPLOAD_FOLDER'], f'auditoria_{session_id}.xlsx')
-    wb.save(fp)
-    return fp
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
 
 
 # ============================================================
@@ -1013,7 +1017,7 @@ def auditar_lotes():
     if 'zip_file' not in request.files:
         return jsonify({'error': 'No se envió archivo ZIP'}), 400
     zip_file = request.files['zip_file']
-    if not zip_file or not zip_file.filename.endswith('.zip'):
+    if not zip_file or not (zip_file.filename or '').lower().endswith('.zip'):
         return jsonify({'error': 'Archivo debe ser ZIP'}), 400
 
     temp_dir = tempfile.mkdtemp()
@@ -1122,7 +1126,7 @@ def _guardar_auditoria(aid, usuario, modo, estado, resumen, proveedor, monto, nr
             cx.execute(db.auditorias.insert().values(
                 id=aid, usuario=usuario or '', modo=modo, estado=estado, resumen=resumen,
                 proveedor=proveedor, monto=float(monto) if monto is not None else None,
-                nro_duee=str(nro_duee or ''), fecha=datetime.now().replace(microsecond=0),
+                nro_duee=str(nro_duee or ''), fecha=db.ahora_ar(),
                 detalle_lote=db.a_json(detalle_lote) if detalle_lote else None,
                 resultado=db.a_json(resultado)))
     except Exception as e:
@@ -1272,10 +1276,11 @@ def consumo_30_dias_excel():
     wb = Workbook()
     wb.remove(wb.active)
     _hoja_30_dias(wb)
-    fp = os.path.join(app.config['UPLOAD_FOLDER'], f'ultimos30_{uuid.uuid4().hex[:8]}.xlsx')
-    wb.save(fp)
-    return send_file(fp, as_attachment=True,
-                     download_name=f"ultimos_30_dias_{date.today().strftime('%Y%m%d')}.xlsx",
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True,
+                     download_name=f"ultimos_30_dias_{db.hoy_ar().strftime('%Y%m%d')}.xlsx",
                      mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
@@ -1289,7 +1294,7 @@ db.crear_tablas()
 logger.info("Base de datos: %s", db.descripcion())
 almacen_suaf.sincronizar(forzar=True)
 try:
-    registro_firmantes.migrar()     # una sola vez: registro por factura + recuperar historial
+    reg.registro_firmantes.migrar()     # una sola vez: registro por factura + recuperar historial
 except Exception as _e:
     logger.error(f"No se pudo migrar el registro de firmantes: {_e}", exc_info=True)
 

@@ -20,7 +20,7 @@ import re
 import time
 import unicodedata
 from collections import Counter
-from datetime import datetime, date
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from threading import Lock
 
@@ -302,15 +302,17 @@ class AlmacenSuaf:
         """Si otro usuario cargó un reporte nuevo, lo trae de la base. Barato: consulta
         solo el id del reporte vigente, como mucho una vez cada SEGUNDOS_CHEQUEO."""
         ahora = time.time()
-        if not forzar and ahora - self._ultimo_chequeo < SEGUNDOS_CHEQUEO:
-            return
-        self._ultimo_chequeo = ahora
+        with self._lock:
+            if not forzar and ahora - self._ultimo_chequeo < SEGUNDOS_CHEQUEO:
+                return
+            self._ultimo_chequeo = ahora
+            reporte_actual = self._reporte_id
         try:
             with db.engine.connect() as cx:
                 rep = cx.execute(select(db.suaf_reportes.c.id, db.suaf_reportes.c.meta)
                                  .where(db.suaf_reportes.c.vigente.is_(True))
                                  .order_by(db.suaf_reportes.c.id.desc()).limit(1)).first()
-                if rep is None or rep.id == self._reporte_id:
+                if rep is None or rep.id == reporte_actual:
                     return
                 filas_db = cx.execute(select(db.suaf_filas)
                                       .where(db.suaf_filas.c.reporte_id == rep.id)).mappings().all()
@@ -428,6 +430,7 @@ class AlmacenSuaf:
             self._por_dev = por_d
             self._descartados = descartados
             self._reporte_id = reporte_id
+            self._ultimo_chequeo = time.time()
 
     def cargar(self, fuente, nombre_original, usuario=None):
         """Valida el CSV, lo guarda en la base compartida y reemplaza el reporte vigente.
@@ -442,7 +445,7 @@ class AlmacenSuaf:
 
         filas, resumen, descartados, filas_descartadas = parsear_csv(fuente)
 
-        ahora = datetime.now().replace(microsecond=0)
+        ahora = db.ahora_ar()
         meta = {
             'nombre_original': nombre_original,
             'fecha_carga': ahora.isoformat(timespec='seconds'),

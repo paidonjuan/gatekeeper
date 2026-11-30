@@ -10,12 +10,38 @@ consumo de los últimos 30 días suman lo que audita todo el equipo.
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text,
     create_engine,
 )
+from sqlalchemy.dialects.postgresql import insert as _pg_insert
+from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
+
+try:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        TZ_ARGENTINA = ZoneInfo('America/Argentina/Cordoba')
+    except ZoneInfoNotFoundError:
+        TZ_ARGENTINA = timezone(timedelta(hours=-3))
+except ImportError:
+    TZ_ARGENTINA = timezone(timedelta(hours=-3))
+
+
+def ahora_ar():
+    """Fecha y hora actual de Argentina (UTC-3), sin tzinfo para columnas DateTime."""
+    return datetime.now(TZ_ARGENTINA).replace(tzinfo=None, microsecond=0)
+
+
+def hoy_ar():
+    """Fecha actual de Argentina (UTC-3)."""
+    return ahora_ar().date()
+
+
+def dialect_insert(cx, tabla):
+    """Devuelve el constructor INSERT con soporte on_conflict_do_update para el dialecto activo."""
+    return _sqlite_insert(tabla) if cx.dialect.name == 'sqlite' else _pg_insert(tabla)
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -57,7 +83,7 @@ usuarios = Table(
     Column('clave_hash', String(255), nullable=False),
     Column('es_admin', Boolean, nullable=False, default=False),
     Column('activo', Boolean, nullable=False, default=True),
-    Column('creado', DateTime, nullable=False, default=datetime.now),
+    Column('creado', DateTime, nullable=False, default=ahora_ar),
     Column('ultimo_ingreso', DateTime),
 )
 
@@ -73,7 +99,7 @@ auditorias = Table(
     Column('proveedor', Text),
     Column('monto', Float),
     Column('nro_duee', Text),
-    Column('fecha', DateTime, nullable=False, default=datetime.now, index=True),
+    Column('fecha', DateTime, nullable=False, default=ahora_ar, index=True),
     Column('detalle_lote', Text),
     Column('resultado', Text, nullable=False),
 )
@@ -94,7 +120,7 @@ firmantes = Table(
     Column('estado_lote', Text),
     Column('monto_factura', Float),
     Column('computa', Boolean, nullable=False, default=False),
-    Column('fecha_auditoria', DateTime, nullable=False, default=datetime.now),
+    Column('fecha_auditoria', DateTime, nullable=False, default=ahora_ar),
     Column('usuario', Text),
     Column('auditoria_id', Text),
 )
@@ -116,7 +142,7 @@ facturas_firmadas = Table(
     Column('estado_lote', Text),
     Column('monto_factura', Float),
     Column('computa', Boolean, nullable=False, default=False),
-    Column('fecha_auditoria', DateTime, nullable=False, default=datetime.now, index=True),
+    Column('fecha_auditoria', DateTime, nullable=False, default=ahora_ar, index=True),
     Column('usuario', Text),
     Column('auditoria_id', Text),
 )
@@ -128,7 +154,7 @@ decisiones_computa = Table(
     Column('clave', String(80), primary_key=True),      # misma clave que facturas_firmadas
     Column('computa', Boolean, nullable=False),
     Column('usuario', Text),
-    Column('fecha', DateTime, nullable=False, default=datetime.now),
+    Column('fecha', DateTime, nullable=False, default=ahora_ar),
 )
 
 # Tope de consumo por cargo (parámetro editable). Cargo normalizado: mayúsculas, sin tildes.
@@ -137,7 +163,7 @@ topes_cargo = Table(
     Column('cargo', String(200), primary_key=True),
     Column('tope', Float, nullable=False),
     Column('usuario', Text),
-    Column('fecha', DateTime, nullable=False, default=datetime.now),
+    Column('fecha', DateTime, nullable=False, default=ahora_ar),
 )
 
 # Marcas de mantenimiento (por ejemplo, migraciones ya hechas).
@@ -152,7 +178,7 @@ suaf_reportes = Table(
     'suaf_reportes', metadata,
     Column('id', Integer, primary_key=True),
     Column('nombre_original', String(300)),
-    Column('fecha_carga', DateTime, nullable=False, default=datetime.now),
+    Column('fecha_carga', DateTime, nullable=False, default=ahora_ar),
     Column('usuario', String(60)),
     Column('meta', Text, nullable=False),
     Column('vigente', Boolean, nullable=False, default=False, index=True),

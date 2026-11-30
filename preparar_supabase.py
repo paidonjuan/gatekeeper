@@ -11,11 +11,11 @@ Uso:  .venv\\Scripts\\python preparar_supabase.py
 import os
 import sys
 import tkinter as tk
-from tkinter import messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog
 
-CARPETA_V23 = r"G:\Mi unidad\Gestión MSP - 02.06.25\Tema Analia DUEE\Gatekeeper 07.07.26\v2.3_suaf"
-ADMIN = 'juan'
-ADMIN_NOMBRE = 'Juan'
+CARPETA_V23_DEFECTO = os.environ.get('GATEKEEPER_CARPETA_V23', '')
+ADMIN_DEFECTO = os.environ.get('GATEKEEPER_ADMIN', 'admin')
+ADMIN_NOMBRE_DEFECTO = os.environ.get('GATEKEEPER_ADMIN_NOMBRE', 'Administrador')
 TITULO = 'Gatekeeper - Preparar Supabase'
 
 _raiz = tk.Tk()
@@ -69,12 +69,24 @@ def main():
 
     avisar('PASO 2 de 4 - Usuario administrador')
     import auth
-    if auth.buscar_usuario(ADMIN):
-        avisar(f'  El usuario "{ADMIN}" ya existe.')
+    admin_usuario = simpledialog.askstring(
+        TITULO, 'Nombre de usuario del administrador:', initialvalue=ADMIN_DEFECTO, parent=_raiz
+    )
+    if admin_usuario is None or not admin_usuario.strip():
+        terminar('Cancelado: no se creó usuario administrador.', error=True)
+    admin_usuario = admin_usuario.strip().lower()
+    if auth.buscar_usuario(admin_usuario):
+        avisar(f'  El usuario "{admin_usuario}" ya existe.')
     else:
+        admin_nombre = simpledialog.askstring(
+            TITULO, f'Nombre completo para "{admin_usuario}":',
+            initialvalue=ADMIN_NOMBRE_DEFECTO, parent=_raiz
+        )
+        if admin_nombre is None:
+            terminar('Cancelado: no se creó usuario administrador.', error=True)
         while True:
             c1 = preguntar(f'Ahora elegí la contraseña con la que vas a ENTRAR al Gatekeeper.\n'
-                           f'Tu usuario va a ser: {ADMIN}\n\n'
+                           f'Tu usuario va a ser: {admin_usuario}\n\n'
                            f'Es distinta de la de Supabase. Mínimo {auth.LARGO_MINIMO_CLAVE} caracteres.')
             c2 = preguntar('Escribí de nuevo esa misma contraseña, para confirmarla.')
             if c1 != c2:
@@ -82,26 +94,37 @@ def main():
                                        parent=_raiz)
                 continue
             try:
-                auth.crear_usuario(ADMIN, ADMIN_NOMBRE, c1, True)
-                avisar(f'  Usuario "{ADMIN}" creado como administrador.')
+                auth.crear_usuario(admin_usuario, admin_nombre.strip() or admin_usuario, c1, True)
+                avisar(f'  Usuario "{admin_usuario}" creado como administrador.')
                 break
             except ValueError as e:
                 messagebox.showwarning(TITULO, str(e), parent=_raiz)
 
+    carpeta_v23 = CARPETA_V23_DEFECTO
+    if not carpeta_v23:
+        if messagebox.askyesno(
+            TITULO, '¿Querés importar datos (firmantes y SUAF) desde una carpeta de Gatekeeper v2.3?',
+            parent=_raiz
+        ):
+            carpeta_v23 = filedialog.askdirectory(
+                title='Seleccioná la carpeta de Gatekeeper v2.3 (contiene datos_registro y datos_suaf)',
+                parent=_raiz
+            ) or ''
+
     avisar('PASO 3 de 4 - Registro de firmantes de la versión 2.3')
     import importar_local
-    reg = os.path.join(CARPETA_V23, 'datos_registro', 'registro_firmantes.json')
-    if os.path.exists(reg):
-        importar_local.importar_registro(reg, ADMIN)
+    reg = os.path.join(carpeta_v23, 'datos_registro', 'registro_firmantes.json') if carpeta_v23 else ''
+    if reg and os.path.exists(reg):
+        importar_local.importar_registro(reg, admin_usuario)
     else:
-        avisar('  No encontré el registro de la v2.3 (se saltea).')
+        avisar('  No se importó registro de la v2.3 (se saltea).')
 
     avisar('PASO 4 de 4 - Reporte SUAF vigente')
-    csv_ = os.path.join(CARPETA_V23, 'datos_suaf', 'suaf_actual.csv')
-    if os.path.exists(csv_):
-        importar_local.importar_suaf(csv_, os.path.join(CARPETA_V23, 'datos_suaf', 'suaf_actual.json'), ADMIN)
+    csv_ = os.path.join(carpeta_v23, 'datos_suaf', 'suaf_actual.csv') if carpeta_v23 else ''
+    if csv_ and os.path.exists(csv_):
+        importar_local.importar_suaf(csv_, os.path.join(carpeta_v23, 'datos_suaf', 'suaf_actual.json'), admin_usuario)
     else:
-        avisar('  No encontré el CSV de SUAF de la v2.3 (se puede cargar después desde la pantalla).')
+        avisar('  No se importó CSV de SUAF de la v2.3 (se puede cargar después desde la pantalla).')
 
     terminar('¡Listo! La base de Supabase quedó preparada con tu usuario y tus datos.')
 
