@@ -1306,6 +1306,12 @@ def api_notas_pedido():
     return jsonify(datos)
 
 
+@app.route('/api/notas-pedido/historial')
+def api_nota_pedido_historial_query():
+    nro = (request.args.get('nro_nota') or '').strip()
+    return jsonify({'nro_nota': nro, 'historial': np_mod.obtener_historial_nota(nro)})
+
+
 @app.route('/api/notas-pedido/<path:nro_nota>/historial')
 def api_nota_pedido_historial(nro_nota):
     return jsonify({'nro_nota': nro_nota, 'historial': np_mod.obtener_historial_nota(nro_nota)})
@@ -1313,7 +1319,7 @@ def api_nota_pedido_historial(nro_nota):
 
 @app.route('/api/notas-pedido/sync', methods=['POST'])
 def api_notas_pedido_sync():
-    """Recibe el reporte de Notas de Pedido (archivo .csv/.xlsx o JSON del bot)."""
+    """Recibe el reporte de Notas de Pedido (archivo .csv/.xlsx/.xls o JSON del bot)."""
     origen = auth.usuario_actual() or 'bot'
     enviar_alertas = False
     try:
@@ -1322,15 +1328,15 @@ def api_notas_pedido_sync():
             if not archivo or not archivo.filename:
                 return jsonify({'error': 'No se envió ningún archivo.'}), 400
             nombre = secure_filename(archivo.filename) or archivo.filename
-            if not nombre.lower().endswith(('.csv', '.xlsx')):
-                return jsonify({'error': 'El archivo debe ser .csv o .xlsx.'}), 400
+            if not nombre.lower().endswith(('.csv', '.xlsx', '.xls')):
+                return jsonify({'error': 'El archivo debe ser .xls, .xlsx o .csv.'}), 400
             notas = np_mod.parsear_archivo_notas(archivo.stream, nombre)
             res = np_mod.sincronizar_notas(notas, origen=origen, nombre_archivo=nombre)
             enviar_alertas = request.form.get('enviar_alertas') in ('1', 'true', 'si')
         else:
             payload = request.get_json(silent=True)
             if not isinstance(payload, dict) or 'notas' not in payload:
-                return jsonify({'error': 'Enviá un archivo (.csv/.xlsx) o JSON con la clave "notas".'}), 400
+                return jsonify({'error': 'Enviá un archivo (.xls/.xlsx/.csv) o JSON con la clave "notas".'}), 400
             notas = np_mod.normalizar_notas_json(payload.get('notas'))
             res = np_mod.sincronizar_notas(notas, origen=origen, nombre_archivo=payload.get('archivo'))
             enviar_alertas = bool(payload.get('enviar_alertas'))
@@ -1353,7 +1359,8 @@ def api_notas_pedido_sync():
 def api_notas_sin_observaciones():
     """Devuelve las notas pendientes de cargar observaciones (para el bot local)."""
     incluir_vacias = request.args.get('incluir_vacias') in ('1', 'true', 'si')
-    pendientes = np_mod.notas_sin_observaciones(incluir_vacias=incluir_vacias)
+    solo_activas = request.args.get('solo_activas') in ('1', 'true', 'si')
+    pendientes = np_mod.notas_sin_observaciones(incluir_vacias=incluir_vacias, solo_activas=solo_activas)
     return jsonify({'total': len(pendientes), 'notas': pendientes})
 
 

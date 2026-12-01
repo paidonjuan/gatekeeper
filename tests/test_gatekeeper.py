@@ -513,6 +513,55 @@ class TestGatekeeper(unittest.TestCase):
         wb = load_workbook(io.BytesIO(r_xls.data))
         self.assertIn('Notas de pedido', wb.sheetnames)
 
+    def test_reporte_real_suaf_fila_12_p_autorizar_y_fecha_excel(self):
+        reporte_suaf = (
+            '"REPORTE NOTA DE PEDIDO\n'
+            'Parámetros de Confección\n'
+            'Unidad Administrativa: 75 - Ministerio De Infraestructura Y Servicios Públicos\n'
+            'Fecha de impresión: 01/12/2026\n'
+            '",,,,,\n'
+            + ',,,,,\n' * 10
+            + 'FECHA DE GENERACIÓN,NRO. NOTA DE PEDIDO,IMP. TOTAL ESTIMADO,NRO. EXPEDIENTE,ESTADO,ABIERTA\n'
+            + '46356.0,2026/001537,0.0,0660-005080/2026,AUTORIZADO,NO\n'
+            + '46353.0,2026/001530,642512.0,,P/AUTORIZAR,NO\n'
+            + '46352.0,2026/001525,2878530.11,,CERRADA,NO\n'
+            + '46330.0,2026/001437,,0672-004107/2026,ANULADO,SI\n'
+            + '46356.0,2026/001535,115000.0,,GENERADO,NO\n'
+        ).encode('utf-8')
+
+        notas = np_mod.parsear_archivo_notas(reporte_suaf, 'REPORTE_NP.csv')
+        self.assertEqual(len(notas), 5)
+        por_nro = {n['nro_nota']: n for n in notas}
+
+        self.assertEqual(por_nro['2026/001537']['fecha_nota'], '30/11/2026')
+        self.assertEqual(por_nro['2026/001537']['ejercicio'], '2026')
+        self.assertEqual(por_nro['2026/001537']['expediente'], '0660-005080/2026')
+        self.assertEqual(por_nro['2026/001537']['importe'], 0.0)
+        self.assertEqual(por_nro['2026/001530']['importe'], 642512.0)
+        self.assertIsNone(por_nro['2026/001437']['importe'])
+
+        res = np_mod.sincronizar_notas(notas, origen='bot_suaf', nombre_archivo='REPORTE_NP.csv')
+        self.assertEqual(res['nuevas'], 5)
+
+        listado = np_mod.listar_notas(ahora=db.ahora_ar() + timedelta(days=5))
+        self.assertEqual(listado['resumen']['a_autorizar'], 1)
+        self.assertEqual(listado['resumen']['alerta_a_autorizar'], 1)
+        self.assertEqual(listado['resumen']['autorizado'], 1)
+        self.assertEqual(listado['resumen']['alerta_anular'], 1)
+        por_nro_ui = {n['nro_nota']: n for n in listado['notas']}
+        self.assertEqual(por_nro_ui['2026/001437']['abierta'], 'SI')
+        self.assertEqual(por_nro_ui['2026/001530']['alerta'], 'a_autorizar')
+        self.assertEqual(por_nro_ui['2026/001537']['alerta'], 'anular')
+
+        activas = np_mod.notas_sin_observaciones(solo_activas=True)
+        self.assertEqual([n['nro_nota'] for n in activas], ['2026/001530', '2026/001537', '2026/001535'])
+
+        client = gk_app.app.test_client()
+        _login_cliente(client)
+        r_hist = client.get('/api/notas-pedido/historial?nro_nota=2026/001537')
+        self.assertEqual(r_hist.status_code, 200)
+        self.assertEqual(len(r_hist.get_json()['historial']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

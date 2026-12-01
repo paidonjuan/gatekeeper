@@ -503,10 +503,10 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 <div class="np-kpis" id="npKpis"></div>
                 <div class="np-filters">
                     <button class="np-chip active" data-filtro="todas" onclick="setNpFiltro('todas', this)">Todas</button>
-                    <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ A autorizar (&gt;1 día hábil)</button>
-                    <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 Autorizado (&gt;2 días — Anular)</button>
+                    <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ P/AUTORIZAR (&gt;1 día hábil)</button>
+                    <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 AUTORIZADO (&gt;2 días — Anular)</button>
                     <button class="np-chip" data-filtro="sin_obs" onclick="setNpFiltro('sin_obs', this)">📝 Sin observaciones</button>
-                    <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, estado, área u observaciones..." oninput="filtrarNpLocal()">
+                    <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, expediente, estado u observaciones..." oninput="filtrarNpLocal()">
                     <a class="btn btn-excel" href="/api/notas-pedido/exportar" style="padding:8px 14px;font-size:0.82em;">⬇️ Excel</a>
                     <button class="tope-btn" onclick="cargarNotasPedido()">🔄 Actualizar</button>
                 </div>
@@ -520,10 +520,10 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                      ondragover="event.preventDefault();this.classList.add('drag-over')"
                      ondragleave="this.classList.remove('drag-over')"
                      ondrop="handleDropNp(event)">
-                    <input type="file" class="upload-input" id="npFileInput" accept=".csv,.xlsx"
+                    <input type="file" class="upload-input" id="npFileInput" accept=".xls,.xlsx,.csv"
                            onchange="handleNpFile(this.files[0])">
                     <div class="upload-icon">📝</div>
-                    <p class="upload-title">Subí manualmente el reporte de Notas de Pedido (.csv o .xlsx)</p>
+                    <p class="upload-title">Subí manualmente el reporte de Notas de Pedido (.xls, .xlsx o .csv)</p>
                     <p class="upload-hint">Actualiza la tabla notas_de_pedido sin pisar fechas de cambio ni observaciones ya cargadas</p>
                 </div>
                 <div style="margin-top:10px;font-size:0.85em;color:var(--text-2);">
@@ -1326,27 +1326,29 @@ function filtrarNpLocal() {
     }
     wrap.innerHTML = `<table class="dtable">
         <thead><tr>
-            <th>N° Nota</th><th>Estado</th><th>Último cambio</th><th>Días háb.</th>
-            <th>Alerta</th><th>Área / Solicitante</th><th>Importe</th><th>Observaciones</th><th></th>
+            <th>N° Nota / Fecha</th><th>Estado</th><th>Último cambio</th><th>Días háb.</th>
+            <th>Alerta</th><th>N° Expediente</th><th>Importe</th><th>Observaciones</th><th></th>
         </tr></thead><tbody>` +
         lista.map(n => {
             const badgeAlerta = n.alerta === 'anular'
                 ? '<span class="badge fail">🚫 Anular (&gt;2d)</span>'
                 : n.alerta === 'a_autorizar'
-                ? '<span class="badge warn">⚠️ A autorizar (&gt;1d)</span>'
+                ? '<span class="badge warn">⚠️ P/Autorizar (&gt;1d)</span>'
                 : '<span style="color:var(--text-3)">—</span>';
             const obsTxt = n.observaciones
                 ? _esc(n.observaciones)
                 : (n.observaciones_completas
                     ? '<span style="color:var(--text-3)">(sin observaciones en SUAF)</span>'
                     : '<span class="badge warn" style="font-size:0.72em;">Pendiente bot</span>');
+            const expte = n.expediente || n.area || '—';
+            const abiertaTag = n.abierta === 'SI' ? ' <span class="badge ok" style="font-size:0.7em;">Abierta</span>' : '';
             return `<tr>
-                <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}${n.ejercicio ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.ejercicio) + '</span>' : ''}</td>
-                <td>${_esc(n.estado)}</td>
+                <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}${n.fecha_nota ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.fecha_nota) + '</span>' : ''}</td>
+                <td style="white-space:nowrap">${_esc(n.estado)}${abiertaTag}</td>
                 <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
                 <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
                 <td style="white-space:nowrap">${badgeAlerta}</td>
-                <td>${_esc(n.area || '—')}${n.solicitante ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.solicitante) + '</span>' : ''}</td>
+                <td style="font-family:var(--mono);font-size:0.82em">${_esc(expte)}</td>
                 <td style="font-family:var(--mono);white-space:nowrap">${_money(n.importe)}</td>
                 <td class="np-obs">${obsTxt}</td>
                 <td style="white-space:nowrap">
@@ -1367,18 +1369,18 @@ function renderNpAlertasPreview() {
         if (!lista.length) return `<div class="suaf-card" style="color:var(--text-3);">${titulo}: sin notas vencidas.</div>`;
         return `<div class="suaf-card">
             <div class="suaf-title"><span class="badge ${cls}">${lista.length}</span> ${titulo}</div>
-            <table class="dtable"><thead><tr><th>N° Nota</th><th>Último cambio</th><th>Días hábiles</th><th>Área</th><th>Observaciones</th></tr></thead><tbody>` +
+            <table class="dtable"><thead><tr><th>N° Nota</th><th>Último cambio</th><th>Días hábiles</th><th>Expediente</th><th>Observaciones</th></tr></thead><tbody>` +
             lista.map(n => `<tr>
                 <td style="font-family:var(--mono)">${_esc(n.nro_nota)}</td>
                 <td style="font-family:var(--mono)">${_esc(n.fecha_ultimo_cambio_estado)}</td>
                 <td style="font-family:var(--mono)">${n.dias_habiles}</td>
-                <td>${_esc(n.area || '—')}</td>
+                <td style="font-family:var(--mono)">${_esc(n.expediente || n.area || '—')}</td>
                 <td class="np-obs">${_esc(n.observaciones || '—')}</td>
             </tr>`).join('') + `</tbody></table></div>`;
     };
     el.innerHTML =
-        bloque('Notas en "A autorizar" hace más de 1 día hábil', aAut, 'warn') +
-        bloque('Notas en "Autorizado" hace más de 2 días hábiles (ANULAR)', anular, 'fail');
+        bloque('Notas en "P/AUTORIZAR" hace más de 1 día hábil', aAut, 'warn') +
+        bloque('Notas en "AUTORIZADO" hace más de 2 días hábiles (ANULAR)', anular, 'fail');
 }
 
 function handleDropNp(ev) {
@@ -1397,8 +1399,8 @@ function _npSyncMsg(htmlTxt, cls) {
 async function handleNpFile(file) {
     if (!file) return;
     const low = file.name.toLowerCase();
-    if (!low.endsWith('.csv') && !low.endsWith('.xlsx')) {
-        _npSyncMsg('El archivo debe ser .csv o .xlsx', 'suaf-msg-err');
+    if (!low.endsWith('.csv') && !low.endsWith('.xlsx') && !low.endsWith('.xls')) {
+        _npSyncMsg('El archivo debe ser .xls, .xlsx o .csv', 'suaf-msg-err');
         return;
     }
     _npSyncMsg(`Sincronizando ${_esc(file.name)}...`, 'suaf-msg-ok');
@@ -1527,7 +1529,7 @@ async function abrirModalHistNp(nro) {
     document.getElementById('npModalCuerpo').innerHTML = '<div class="c30-motivo">Cargando historial...</div>';
     document.getElementById('npModal').classList.add('open');
     try {
-        const resp = await fetch('/api/notas-pedido/' + encodeURIComponent(nro) + '/historial');
+        const resp = await fetch('/api/notas-pedido/historial?nro_nota=' + encodeURIComponent(nro));
         const data = await resp.json();
         const h = data.historial || [];
         document.getElementById('npModalCuerpo').innerHTML = !h.length

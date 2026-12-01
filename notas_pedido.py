@@ -20,7 +20,7 @@ import os
 import re
 import smtplib
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 
 from openpyxl import Workbook, load_workbook
@@ -42,8 +42,13 @@ DIAS_ALERTA_ANULAR = 2.0
 
 ESTADOS_A_AUTORIZAR = {
     'a autorizar',
+    'p/autorizar',
+    'p/ autorizar',
+    'p autorizar',
+    'por autorizar',
     'pendiente de autorizacion',
     'pendiente autorizacion',
+    'pendiente autorizar',
     'para autorizar',
     'en autorizacion',
 }
@@ -51,6 +56,15 @@ ESTADOS_A_AUTORIZAR = {
 ESTADOS_AUTORIZADO = {
     'autorizado',
     'autorizada',
+}
+
+ESTADOS_INACTIVOS = {
+    'cerrada',
+    'cerrado',
+    'anulado',
+    'anulada',
+    'rechazado',
+    'rechazada',
 }
 
 _RE_EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -160,9 +174,10 @@ def tipo_alerta(estado_norm, fecha_cambio, ahora=None):
 
 _SINONIMOS_COLUMNAS = {
     'nro_nota': {
-        'nro_nota', 'nro_nota_pedido', 'numero_nota_pedido', 'numero_nota', 'nro_np',
-        'nota_pedido', 'nota_de_pedido', 'nro_documento', 'numero', 'nro', 'id_nota',
-        'nro_comprobante', 'comprobante', 'nro_referencia', 'referencia',
+        'nro_nota', 'nro_nota_pedido', 'nro_nota_de_pedido', 'numero_nota_pedido',
+        'numero_nota_de_pedido', 'numero_nota', 'nro_np', 'nota_pedido', 'nota_de_pedido',
+        'nro_documento', 'numero', 'nro', 'id_nota', 'nro_comprobante', 'comprobante',
+        'nro_referencia', 'referencia',
     },
     'ejercicio': {'ejercicio', 'anio', 'ano', 'periodo'},
     'estado': {
@@ -171,22 +186,49 @@ _SINONIMOS_COLUMNAS = {
     },
     'observaciones': {'observaciones', 'observacion', 'obs', 'detalle_observaciones'},
     'fecha_nota': {
-        'fecha', 'fecha_nota', 'fecha_emision', 'fecha_alta', 'fecha_creacion',
-        'fecha_documento', 'fecha_np', 'fecha_pedido',
+        'fecha', 'fecha_de_generacion', 'fecha_generacion', 'fecha_nota', 'fecha_emision',
+        'fecha_alta', 'fecha_creacion', 'fecha_documento', 'fecha_np', 'fecha_pedido',
     },
     'fecha_estado': {
         'fecha_ultimo_cambio_estado', 'fecha_cambio_estado', 'fecha_estado',
         'fecha_modificacion', 'fecha_actualizacion',
     },
     'area': {
-        'area', 'reparticion', 'dependencia', 'oficina', 'saf', 'unidad_ejecutora',
-        'servicio_administrativo', 'organismo', 'jurisdiccion', 'direccion', 'sector',
+        'area', 'reparticion', 'dependencia', 'oficina', 'oficina_solicitante', 'saf',
+        'unidad_ejecutora', 'servicio_administrativo', 'organismo', 'jurisdiccion',
+        'direccion', 'sector',
     },
-    'solicitante': {'solicitante', 'usuario', 'usuario_alta', 'agente', 'responsable'},
+    'solicitante': {'solicitante', 'usuario', 'usuario_solicitante', 'usuario_alta', 'agente', 'responsable'},
     'descripcion': {'descripcion', 'concepto', 'objeto', 'detalle', 'asunto', 'motivo', 'glosa'},
-    'importe': {'importe', 'monto', 'total', 'importe_total', 'monto_total', 'monto_estimado', 'importe_estimado'},
+    'importe': {
+        'importe', 'monto', 'total', 'importe_total', 'monto_total', 'monto_estimado',
+        'importe_estimado', 'imp_total_estimado', 'importe_total_estimado',
+    },
     'expediente': {'expediente', 'nro_expediente', 'expte', 'numero_expediente'},
 }
+
+
+def _formatear_fecha_celda(valor):
+    """Convierte datetime/date o número serial de Excel (ej. 46356.0 -> '30/11/2026') a DD/MM/YYYY."""
+    if valor is None or valor == '':
+        return ''
+    if isinstance(valor, datetime):
+        return valor.strftime('%d/%m/%Y')
+    if isinstance(valor, date):
+        return valor.strftime('%d/%m/%Y')
+    txt = limpiar_celda(valor)
+    if not txt:
+        return ''
+    # Número serial de fecha de Excel (sistema 1900): ej. 46356 o 46356.0 -> 30/11/2026
+    if re.fullmatch(r'\d{5}(?:\.\d+)?', txt):
+        try:
+            serial = float(txt)
+            if 20000 <= serial <= 80000:
+                dt = datetime(1899, 12, 30) + timedelta(days=int(serial))
+                return dt.strftime('%d/%m/%Y')
+        except (ValueError, OverflowError):
+            pass
+    return txt
 
 
 def _mapear_columnas(encabezados):
@@ -203,23 +245,49 @@ def _mapear_columnas(encabezados):
     return mapa, norm
 
 
+def _buscar_fila_encabezado(filas, max_buscar=40):
+    """Ubica automáticamente la fila de encabezados (ej. fila 12 en el reporte de SUAF)."""
+    for idx, fila in enumerate(filas[:max_buscar]):
+        if not fila:
+            continue
+        enc = [str(c or '').strip().lstrip('\ufeff') for c in fila]
+        mapa, _ = _mapear_columnas(enc)
+        if 'nro_nota' in mapa and 'estado' in mapa:
+            return idx, enc, mapa
+    return None, None, None
+
+
 def _fila_a_nota(encabezados, valores, mapa):
-    def _val(campo):
+    def _raw(campo):
         idx = mapa.get(campo)
         if idx is None or idx >= len(valores):
+            return None
+        return valores[idx]
+
+    def _val(campo):
+        v = _raw(campo)
+        if v is None:
             return ''
-        v = valores[idx]
         if isinstance(v, datetime):
             return v.strftime('%d/%m/%Y %H:%M:%S')
+        if isinstance(v, date):
+            return v.strftime('%d/%m/%Y')
         return limpiar_celda(v)
 
     nro = _val('nro_nota')
     estado = _val('estado')
     if not nro or not estado:
         return None
+    # Descartar posibles filas repetidas de encabezado o totales
+    if _norm_clave_col(nro) in _SINONIMOS_COLUMNAS['nro_nota']:
+        return None
 
     ejercicio = _val('ejercicio')
-    # Si viene ejercicio separado y no está en el número, conservarlo aparte y mantener nro limpio.
+    if not ejercicio:
+        m_ej = re.match(r'^(\d{4})[/\-]', nro)
+        if m_ej:
+            ejercicio = m_ej.group(1)
+
     usados = set(mapa.values())
     extra = {}
     for i, h in enumerate(encabezados):
@@ -228,15 +296,19 @@ def _fila_a_nota(encabezados, valores, mapa):
             if v:
                 extra[str(h).strip()] = v
 
-    imp_raw = _val('importe')
-    importe = normalizar_monto(imp_raw) if imp_raw else None
+    imp_raw = _raw('importe')
+    if isinstance(imp_raw, (int, float)):
+        importe = round(float(imp_raw), 2)
+    else:
+        imp_txt = limpiar_celda(imp_raw)
+        importe = normalizar_monto(imp_txt) if imp_txt else None
 
     return {
         'nro_nota': nro,
         'ejercicio': ejercicio,
         'estado': estado,
         'observaciones': _val('observaciones'),
-        'fecha_nota': _val('fecha_nota'),
+        'fecha_nota': _formatear_fecha_celda(_raw('fecha_nota')),
         'fecha_estado': _val('fecha_estado'),
         'area': _val('area'),
         'solicitante': _val('solicitante'),
@@ -247,8 +319,57 @@ def _fila_a_nota(encabezados, valores, mapa):
     }
 
 
+def _leer_filas_xls(raw):
+    try:
+        import xlrd
+    except ImportError as e:
+        raise ErrorNotasPedido(
+            'El archivo es Excel antiguo (.xls) y falta la librería xlrd en el servidor. '
+            'Guardalo como .xlsx o .csv, o instalá xlrd>=2.0.1.'
+        ) from e
+    libro = xlrd.open_workbook(file_contents=raw)
+    hoja = libro.sheet_by_index(0)
+    filas = []
+    for r in range(hoja.nrows):
+        fila = []
+        for c in range(hoja.ncols):
+            celda = hoja.cell(r, c)
+            if celda.ctype == xlrd.XL_CELL_DATE:
+                dt = xlrd.xldate_as_datetime(celda.value, libro.datemode)
+                fila.append(dt)
+            else:
+                fila.append(celda.value)
+        filas.append(fila)
+    return filas
+
+
+def _leer_filas_csv(raw):
+    texto = None
+    for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
+        try:
+            texto = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if texto is None:
+        raise ErrorNotasPedido('No se pudo leer la codificación del archivo CSV.')
+
+    mejor_filas = None
+    for delim in (',', ';', '\t'):
+        filas = list(csv.reader(io.StringIO(texto), delimiter=delim))
+        idx, _, _ = _buscar_fila_encabezado(filas)
+        if idx is not None:
+            return filas
+        if mejor_filas is None:
+            mejor_filas = filas
+    return mejor_filas or []
+
+
 def parsear_archivo_notas(fuente, nombre_archivo=''):
-    """Lee un archivo CSV (';' o ',') o Excel (.xlsx) y devuelve lista de dicts de notas."""
+    """
+    Lee un reporte de Notas de Pedido en formato .xlsx, .xls o .csv (detecta por firma binaria
+    y extensión) y ubica automáticamente la fila de encabezados (ej. fila 12 en SUAF).
+    """
     nombre_lower = (nombre_archivo or '').lower()
     if isinstance(fuente, (bytes, bytearray)):
         raw = bytes(fuente)
@@ -258,41 +379,28 @@ def parsear_archivo_notas(fuente, nombre_archivo=''):
     if not raw:
         raise ErrorNotasPedido('El archivo está vacío.')
 
-    if nombre_lower.endswith('.xlsx'):
+    if raw[:4] == b'PK\x03\x04' or (nombre_lower.endswith('.xlsx') and raw[:4] != b'\xd0\xcf\x11\xe0'):
         wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
         ws = wb.active
         filas_iter = list(ws.iter_rows(values_only=True))
         wb.close()
-        if not filas_iter:
-            raise ErrorNotasPedido('El archivo Excel no tiene filas.')
-        encabezados = [str(c or '').strip() for c in filas_iter[0]]
-        datos = filas_iter[1:]
+    elif raw[:4] == b'\xd0\xcf\x11\xe0' or nombre_lower.endswith('.xls'):
+        filas_iter = _leer_filas_xls(raw)
     else:
-        texto = None
-        for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
-            try:
-                texto = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if texto is None:
-            raise ErrorNotasPedido('No se pudo leer la codificación del archivo CSV.')
-        primera_linea = next((l for l in texto.splitlines() if l.strip()), '')
-        delim = ';' if primera_linea.count(';') >= primera_linea.count(',') else ','
-        lector = list(csv.reader(io.StringIO(texto), delimiter=delim))
-        if not lector:
-            raise ErrorNotasPedido('El archivo CSV está vacío.')
-        encabezados = [h.strip().lstrip('\ufeff') for h in lector[0]]
-        datos = lector[1:]
+        filas_iter = _leer_filas_csv(raw)
 
-    mapa, _ = _mapear_columnas(encabezados)
-    faltantes = [c for c in ('nro_nota', 'estado') if c not in mapa]
-    if faltantes:
+    if not filas_iter:
+        raise ErrorNotasPedido('El archivo no tiene filas.')
+
+    idx_enc, encabezados, mapa = _buscar_fila_encabezado(filas_iter)
+    if idx_enc is None:
+        muestra = [str(c or '').strip() for c in (filas_iter[0] or []) if str(c or '').strip()][:8]
         raise ErrorNotasPedido(
-            'El archivo debe tener columnas de número de nota y estado '
-            f'(faltan: {", ".join(faltantes)}). Encabezados detectados: {", ".join(encabezados[:12])}'
+            'No encontré la fila de encabezados con N° de Nota de Pedido y Estado '
+            f'(se buscaron las primeras 40 filas). Primera fila: {", ".join(muestra)}'
         )
 
+    datos = filas_iter[idx_enc + 1:]
     notas = []
     for fila in datos:
         if not fila or not any(str(x or '').strip() for x in fila):
@@ -466,17 +574,37 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
     return meta_sync
 
 
-def notas_sin_observaciones(incluir_vacias=False):
-    """Lista las notas de pedido a las que el bot todavía debe copiarles las observaciones."""
+def notas_sin_observaciones(incluir_vacias=False, solo_activas=False):
+    """Lista las notas de pedido a las que el bot todavía debe copiarles las observaciones.
+    Prioriza P/AUTORIZAR y AUTORIZADO primero, luego las más recientes por número."""
     t = db.notas_de_pedido
     with db.engine.connect() as cx:
-        q = select(t.c.nro_nota, t.c.ejercicio, t.c.estado, t.c.fecha_nota, t.c.area)
+        q = select(t.c.nro_nota, t.c.ejercicio, t.c.estado, t.c.estado_norm, t.c.fecha_nota, t.c.area)
         if incluir_vacias:
             q = q.where((t.c.observaciones_completas.is_(False)) | (t.c.observaciones == ''))
         else:
             q = q.where(t.c.observaciones_completas.is_(False))
-        filas = cx.execute(q.order_by(t.c.fecha_ultimo_cambio_estado.desc())).mappings().all()
-    return [dict(f) for f in filas]
+        filas = [dict(f) for f in cx.execute(q).mappings().all()]
+
+    if solo_activas:
+        filas = [f for f in filas if f['estado_norm'] not in ESTADOS_INACTIVOS]
+
+    def _prioridad(f):
+        cat = clasificar_estado(f['estado_norm'])
+        if cat == 'a_autorizar':
+            p = 0
+        elif cat == 'autorizado':
+            p = 1
+        elif f['estado_norm'] not in ESTADOS_INACTIVOS:
+            p = 2
+        else:
+            p = 3
+        return (p, f['nro_nota'])
+
+    # Ordenar por prioridad ascendente y dentro de cada grupo las notas más nuevas primero
+    filas.sort(key=lambda f: f['nro_nota'], reverse=True)
+    filas.sort(key=lambda f: _prioridad(f)[0])
+    return [{k: f[k] for k in ('nro_nota', 'ejercicio', 'estado', 'fecha_nota', 'area')} for f in filas]
 
 
 def actualizar_observaciones(items, origen='bot'):
@@ -531,6 +659,12 @@ def obtener_historial_nota(nro_nota):
 
 def _serializar_nota(f, ahora):
     alerta, dias = tipo_alerta(f['estado_norm'], f['fecha_ultimo_cambio_estado'], ahora)
+    extra = db.de_json(f.get('datos_extra'), {}) or {}
+    abierta = ''
+    for k, v in extra.items():
+        if _norm_clave_col(k) == 'abierta':
+            abierta = str(v)
+            break
     return {
         'nro_nota': f['nro_nota'],
         'ejercicio': f['ejercicio'] or '',
@@ -555,6 +689,7 @@ def _serializar_nota(f, ahora):
         'descripcion': f['descripcion'] or '',
         'importe': f['importe'],
         'expediente': f['expediente'] or '',
+        'abierta': abierta,
         'ultima_actualizacion': (
             f['ultima_actualizacion'].strftime('%d/%m/%Y %H:%M')
             if f['ultima_actualizacion'] else ''
@@ -720,17 +855,19 @@ def _armar_correo(tipo, notas, ahora):
     for it in notas:
         imp = f"${it['importe']:,.2f}" if it['importe'] is not None else '—'
         obs = it['observaciones'] or '(sin observaciones)'
+        ref = it['expediente'] or it['area'] or '—'
         lineas_txt.append(
-            f"- NP {it['nro_nota']} | {it['estado']} | Cambio: {it['fecha_ultimo_cambio_estado']} "
-            f"({it['dias_habiles']} días hábiles) | Área: {it['area'] or '—'} | Importe: {imp} | Obs: {obs}"
+            f"- NP {it['nro_nota']} ({it['fecha_nota'] or '—'}) | {it['estado']} | Cambio: {it['fecha_ultimo_cambio_estado']} "
+            f"({it['dias_habiles']} días hábiles) | Expte: {ref} | Importe: {imp} | Obs: {obs}"
         )
         filas_html.append(
             '<tr>'
             f"<td style='padding:6px 8px;border:1px solid #ddd;font-family:monospace'><b>{html.escape(it['nro_nota'])}</b></td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['fecha_nota'] or '—')}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['estado'])}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['fecha_ultimo_cambio_estado'])}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'><b>{it['dias_habiles']}</b></td>"
-            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['area'] or '—')}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd;font-family:monospace'>{html.escape(ref)}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'>{html.escape(imp)}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(obs)}</td>"
             '</tr>'
@@ -743,10 +880,11 @@ def _armar_correo(tipo, notas, ahora):
         '<table style="border-collapse:collapse;width:100%;font-size:13px">'
         '<thead><tr style="background:#1a5f7a;color:#fff">'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">N° Nota</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Generación</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Estado</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Último cambio</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Días hábiles</th>'
-        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Área</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">N° Expediente</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Importe</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Observaciones</th>'
         '</tr></thead><tbody>'
@@ -887,15 +1025,15 @@ def generar_excel_notas(notas):
         top=Side(style='thin'), bottom=Side(style='thin'),
     )
 
-    ws.merge_cells('A1:K1')
+    headers = [
+        'N° Nota', 'Fecha generación', 'Estado', 'Último cambio de estado', 'Días hábiles',
+        'Alerta', 'N° Expediente', 'Abierta', 'Importe estimado', 'Observaciones',
+    ]
+    ws.merge_cells('A1:J1')
     ws['A1'] = f"GATEKEEPER v3.0 — NOTAS DE PEDIDO — {db.ahora_ar().strftime('%d/%m/%Y %H:%M')}"
     ws['A1'].font = Font(bold=True, size=13)
     ws['A1'].alignment = Alignment(horizontal='center')
 
-    headers = [
-        'N° Nota', 'Ejercicio', 'Estado', 'Último cambio de estado', 'Días hábiles',
-        'Alerta', 'Fecha nota', 'Área', 'Solicitante', 'Importe', 'Observaciones',
-    ]
     for col, h in enumerate(headers, 1):
         c = ws.cell(row=3, column=col, value=h)
         c.font = hf
@@ -906,18 +1044,18 @@ def generar_excel_notas(notas):
     for row, n in enumerate(notas, 4):
         alerta_txt = (
             'ANULAR (>2 días hábiles)' if n['alerta'] == 'anular'
-            else 'A autorizar (>1 día hábil)' if n['alerta'] == 'a_autorizar'
+            else 'P/AUTORIZAR (>1 día hábil)' if n['alerta'] == 'a_autorizar'
             else ''
         )
         vals = [
-            n['nro_nota'], n['ejercicio'], n['estado'], n['fecha_ultimo_cambio_estado'],
-            n['dias_habiles'], alerta_txt, n['fecha_nota'], n['area'],
-            n['solicitante'], n['importe'], n['observaciones'],
+            n['nro_nota'], n['fecha_nota'], n['estado'], n['fecha_ultimo_cambio_estado'],
+            n['dias_habiles'], alerta_txt, n['expediente'], n.get('abierta', ''),
+            n['importe'], n['observaciones'],
         ]
         for col, v in enumerate(vals, 1):
             c = ws.cell(row=row, column=col, value=v)
             c.border = brd
-            if col == 10 and v is not None:
+            if col == 9 and v is not None:
                 c.number_format = '"$"#,##0.00'
             if col == 6:
                 if n['alerta'] == 'anular':
@@ -927,7 +1065,7 @@ def generar_excel_notas(notas):
                     c.fill = warn_fill
                     c.font = Font(bold=True, color='b45309')
 
-    anchos = [18, 10, 18, 22, 13, 26, 14, 26, 22, 16, 48]
+    anchos = [16, 16, 16, 22, 13, 26, 24, 10, 20, 50]
     for i, w in enumerate(anchos, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = 'A4'
