@@ -16,6 +16,7 @@ Versión plataforma del Gatekeeper v2.3. La lógica de auditoría (`extractor.py
 - `db.py`: conexión a la base y definición de tablas.
 - `auth.py`: login, cambio de contraseña y pantalla `/usuarios` (solo administradores).
 - `suaf.py`: lectura del Reporte de Devengado y búsqueda de facturas.
+- `notas_pedido.py`: tabla `notas_de_pedido`, seguimiento de cambios de estado, cálculo de días hábiles, API para bot local y alertas por mail (SMTP).
 - `registro.py`: registro de firmantes por N° de devengado.
 - `usuarios.py`: crear usuarios desde la terminal (para el primer administrador).
 - `importar_local.py`: pasa a la base los datos guardados por la v2.3.
@@ -45,3 +46,13 @@ $env:DATABASE_URL = "postgresql://...(la cadena de Supabase)..."
 ## Render
 
 Ver `render.yaml`. Variables de entorno: `DATABASE_URL` (la de Supabase) y `SECRET_KEY` (cualquier texto largo al azar; Render la puede generar). En el plan gratis el servicio se duerme a los 15 minutos sin uso: el primer ingreso del día tarda alrededor de un minuto.
+
+## Notas de pedido (Bot local y alertas por mail)
+
+- En Render (variables de entorno opcionales):
+  - `BOT_API_KEY`: clave secreta que tu bot local envía en el header `X-Bot-Token` (o `Authorization: Bearer ...`) para usar las rutas `/api/notas-pedido/*` sin login de navegador.
+  - `SMTP_HOST`, `SMTP_PORT` (`587`), `SMTP_USER`, `SMTP_PASS` (contraseña de aplicación) y opcionalmente `SMTP_FROM` para enviar alertas por correo.
+- Los destinatarios de alertas los configura un administrador desde el módulo **Notas de pedido → Alertas por mail**.
+- Reglas de alerta (en **días hábiles**, lunes a viernes):
+  - Estado **A autorizar** con más de **1 día hábil** → alerta por mail.
+  - Estado **Autorizado** con más de **2 días hábiles** → alerta por mail para **anular**.

@@ -30,6 +30,9 @@
     --obras-1: #34d399;
     --obras-2: #06b6d4;
     --obras-glow: rgba(52,211,153,0.12);
+    --np-1: #a78bfa;
+    --np-2: #ec4899;
+    --np-glow: rgba(167,139,250,0.14);
     --accent-1: var(--compras-1);
     --accent-2: var(--compras-2);
     --accent-glow: var(--compras-glow);
@@ -72,16 +75,18 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 @keyframes screenIn { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:translateY(0); } }
 
 /* Module selector */
-.module-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-top:30px; }
+.module-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-top:30px; }
 .module-card { position:relative; border-radius:var(--r); padding:32px 24px; background:var(--surface); border:1px solid var(--glass-border); cursor:pointer; transition:all 0.35s cubic-bezier(0.22,1,0.36,1); overflow:hidden; text-align:center; }
 .module-card::before { content:''; position:absolute; inset:0; opacity:0; transition:opacity 0.35s; border-radius:var(--r); }
 .module-card:hover { transform:translateY(-4px); border-color:var(--glass-border-hover); }
 .module-card:hover::before { opacity:1; }
 .module-card.compras::before { background:radial-gradient(ellipse at 50% 100%,var(--compras-glow),transparent 70%); }
+.module-card.np::before { background:radial-gradient(ellipse at 50% 100%,var(--np-glow),transparent 70%); }
 .module-card.licit::before { background:radial-gradient(ellipse at 50% 100%,var(--licit-glow),transparent 70%); }
 .module-card.obras::before { background:radial-gradient(ellipse at 50% 100%,var(--obras-glow),transparent 70%); }
 .module-icon { width:64px; height:64px; margin:0 auto 16px; border-radius:16px; display:flex; align-items:center; justify-content:center; font-size:1.8em; position:relative; z-index:1; }
 .compras .module-icon { background:linear-gradient(135deg,var(--compras-1),var(--compras-2)); }
+.np .module-icon { background:linear-gradient(135deg,var(--np-1),var(--np-2)); }
 .licit .module-icon { background:linear-gradient(135deg,var(--licit-1),var(--licit-2)); }
 .obras .module-icon { background:linear-gradient(135deg,var(--obras-1),var(--obras-2)); }
 .module-title { font-size:1.15em; font-weight:700; position:relative; z-index:1; margin-bottom:6px; }
@@ -234,6 +239,29 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .stat-dot.fail { background:var(--error); }
 .stat-dot.info { background:var(--accent-1); }
 
+/* Notas de pedido */
+.np-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:18px; }
+.np-kpi { background:rgba(0,0,0,0.22); border:1px solid var(--glass-border); border-radius:var(--r-sm); padding:14px 16px; cursor:pointer; transition:all 0.2s; }
+.np-kpi:hover { border-color:var(--glass-border-hover); transform:translateY(-2px); }
+.np-kpi .kpi-lbl { font-size:0.78em; color:var(--text-2); margin-bottom:6px; }
+.np-kpi .kpi-val { font-size:1.6em; font-weight:800; font-family:var(--mono); }
+.np-kpi.warn { border-color:rgba(251,191,36,0.35); background:rgba(251,191,36,0.06); }
+.np-kpi.warn .kpi-val { color:var(--warn); }
+.np-kpi.err { border-color:rgba(251,113,133,0.4); background:rgba(251,113,133,0.07); }
+.np-kpi.err .kpi-val { color:var(--error); }
+.np-kpi.info { border-color:rgba(167,139,250,0.35); background:rgba(167,139,250,0.06); }
+.np-kpi.info .kpi-val { color:var(--np-1); }
+.np-filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
+.np-input { flex:1; min-width:200px; background:rgba(255,255,255,0.05); color:var(--text-1); border:1px solid var(--glass-border); border-radius:10px; padding:8px 12px; font-family:var(--font); font-size:0.88em; }
+.np-textarea { width:100%; min-height:84px; background:rgba(255,255,255,0.05); color:var(--text-1); border:1px solid var(--glass-border); border-radius:10px; padding:10px 12px; font-family:var(--mono); font-size:0.85em; resize:vertical; }
+.np-chip { background:rgba(255,255,255,0.04); color:var(--text-2); border:1px solid var(--glass-border); border-radius:20px; padding:6px 12px; font-size:0.8em; cursor:pointer; font-family:var(--font); }
+.np-chip.active { background:linear-gradient(135deg,var(--np-1),var(--np-2)); color:#05060b; font-weight:600; border-color:transparent; }
+.np-obs { max-width:260px; white-space:pre-wrap; word-break:break-word; font-size:0.82em; color:var(--text-2); }
+.np-code { background:rgba(0,0,0,0.35); border:1px solid var(--glass-border); border-radius:10px; padding:12px 14px; font-family:var(--mono); font-size:0.78em; color:var(--text-2); overflow-x:auto; white-space:pre; line-height:1.5; }
+.np-modal-bg { display:none; position:fixed; inset:0; z-index:50; background:rgba(0,0,0,0.7); backdrop-filter:blur(4px); align-items:center; justify-content:center; padding:16px; }
+.np-modal-bg.open { display:flex; }
+.np-modal { background:#0c0e18; border:1px solid var(--glass-border-hover); border-radius:var(--r); max-width:560px; width:100%; padding:22px; max-height:85vh; overflow-y:auto; }
+
 footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em; margin-top:36px; border-top:1px solid var(--glass-border); }
 
 @media(max-width:768px) {
@@ -279,6 +307,12 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 <div class="module-icon">🛒</div>
                 <div class="module-title">Compras</div>
                 <div class="module-desc">Auditoria de expedientes de compras directas y contrataciones menores</div>
+                <div class="module-status active">● Operativo</div>
+            </div>
+            <div class="module-card np" onclick="selectModule('notas_pedido')">
+                <div class="module-icon">📝</div>
+                <div class="module-title">Notas de pedido</div>
+                <div class="module-desc">Seguimiento de estados SUAF, observaciones y alertas por vencimiento</div>
                 <div class="module-status active">● Operativo</div>
             </div>
             <div class="module-card licit" onclick="alertProximamente('Licitaciones')">
@@ -450,6 +484,107 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
         </div>
     </div>
 
+    <!-- PANTALLA 3: NOTAS DE PEDIDO -->
+    <div class="screen" id="screenNotasPedido">
+        <div class="breadcrumb">
+            <span class="bc-link" onclick="goHome()">Inicio</span>
+            <span class="sep">›</span>
+            <span>Notas de pedido</span>
+        </div>
+        <div class="glass">
+            <div class="tabs" id="npTabs">
+                <button class="tab active" onclick="switchNpTab('lista', this)">📋 Tablero y seguimiento</button>
+                <button class="tab" onclick="switchNpTab('sync', this)">🤖 Carga / Bot SUAF</button>
+                <button class="tab" onclick="switchNpTab('alertas', this)">📧 Alertas por mail</button>
+            </div>
+
+            <!-- NP TAB 1: TABLERO -->
+            <div class="tab-panel active" id="np-tp-lista">
+                <div class="np-kpis" id="npKpis"></div>
+                <div class="np-filters">
+                    <button class="np-chip active" data-filtro="todas" onclick="setNpFiltro('todas', this)">Todas</button>
+                    <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ A autorizar (&gt;1 día hábil)</button>
+                    <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 Autorizado (&gt;2 días — Anular)</button>
+                    <button class="np-chip" data-filtro="sin_obs" onclick="setNpFiltro('sin_obs', this)">📝 Sin observaciones</button>
+                    <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, estado, área u observaciones..." oninput="filtrarNpLocal()">
+                    <a class="btn btn-excel" href="/api/notas-pedido/exportar" style="padding:8px 14px;font-size:0.82em;">⬇️ Excel</a>
+                    <button class="tope-btn" onclick="cargarNotasPedido()">🔄 Actualizar</button>
+                </div>
+                <div id="npTablaWrap" style="overflow-x:auto"></div>
+            </div>
+
+            <!-- NP TAB 2: CARGA MANUAL / BOT SUAF -->
+            <div class="tab-panel" id="np-tp-sync">
+                <div id="npSyncInfo" class="suaf-card"></div>
+                <div class="upload-zone" id="dropZoneNp"
+                     ondragover="event.preventDefault();this.classList.add('drag-over')"
+                     ondragleave="this.classList.remove('drag-over')"
+                     ondrop="handleDropNp(event)">
+                    <input type="file" class="upload-input" id="npFileInput" accept=".csv,.xlsx"
+                           onchange="handleNpFile(this.files[0])">
+                    <div class="upload-icon">📝</div>
+                    <p class="upload-title">Subí manualmente el reporte de Notas de Pedido (.csv o .xlsx)</p>
+                    <p class="upload-hint">Actualiza la tabla notas_de_pedido sin pisar fechas de cambio ni observaciones ya cargadas</p>
+                </div>
+                <div style="margin-top:10px;font-size:0.85em;color:var(--text-2);">
+                    <label style="cursor:pointer;"><input type="checkbox" id="npEnviarAlSubir"> Evaluar y enviar alertas por mail al terminar la carga</label>
+                </div>
+                <div id="npSyncMsg" style="margin-top:12px;display:none;"></div>
+
+                <div class="suaf-card" style="margin-top:18px;">
+                    <div class="suaf-title">🤖 Conexión desde tu bot local (100% gratuito vía API)</div>
+                    <div class="c30-motivo" style="margin-bottom:10px;">
+                        Configurá la variable de entorno <code>BOT_API_KEY</code> en Render y enviá el header
+                        <code>X-Bot-Token: TU_CLAVE</code> desde tu script local en Python.
+                    </div>
+                    <div id="npBotEstado" style="margin-bottom:10px;"></div>
+                    <div class="np-code">1. Subir reporte CSV/Excel o JSON:
+   POST /api/notas-pedido/sync   (archivo .csv/.xlsx en campo "archivo", o JSON {"notas": [...]})
+
+2. Pedir notas que todavía no tienen observaciones:
+   GET  /api/notas-pedido/sin-observaciones
+
+3. Subir observaciones copiadas de SUAF (una o en lote):
+   POST /api/notas-pedido/observaciones   ({"nro_nota": "...", "observaciones": "..."})
+
+4. Disparar el chequeo y envío de alertas por mail:
+   POST /api/notas-pedido/alertas/enviar  ({"forzar": false})</div>
+                </div>
+            </div>
+
+            <!-- NP TAB 3: ALERTAS POR MAIL -->
+            <div class="tab-panel" id="np-tp-alertas">
+                <div id="npSmtpCard" class="suaf-card"></div>
+                <div class="suaf-card">
+                    <div class="suaf-title">📬 Destinatarios de alertas (listado único)</div>
+                    <div class="c30-motivo" style="margin-bottom:8px;" id="npDestHint">
+                        Separados por coma o salto de línea. Reciben alertas de "A autorizar" (&gt;1 día hábil) y "Autorizado — Anular" (&gt;2 días hábiles).
+                    </div>
+                    <textarea id="npDestinatarios" class="np-textarea" placeholder="correo1@cba.gov.ar, correo2@cba.gov.ar"></textarea>
+                    <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">
+                        <button class="btn btn-primary" id="btnGuardarDest" style="padding:9px 18px;font-size:0.85em;" onclick="guardarNpDestinatarios()">💾 Guardar destinatarios</button>
+                        <button class="btn btn-excel" style="padding:9px 18px;font-size:0.85em;" onclick="enviarNpAlertas(false)">📧 Enviar alertas pendientes</button>
+                        <button class="btn btn-ghost" style="padding:9px 16px;font-size:0.82em;" onclick="enviarNpAlertas(true)">🔁 Reenviar todas ahora</button>
+                    </div>
+                    <div id="npAlertasMsg" class="c30-msg" style="margin-top:10px;"></div>
+                </div>
+                <div id="npAlertasPreview" style="margin-top:16px;"></div>
+                <div id="npAlertasHist" style="margin-top:20px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL OBSERVACIONES / HISTORIAL NP -->
+    <div class="np-modal-bg" id="npModal" onclick="if(event.target===this)cerrarNpModal()">
+        <div class="np-modal">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                <h3 id="npModalTitulo" style="font-size:1.05em;">Nota de pedido</h3>
+                <button class="fremove" onclick="cerrarNpModal()">✕</button>
+            </div>
+            <div id="npModalCuerpo"></div>
+        </div>
+    </div>
+
     <footer>Sistema Gatekeeper v3.0 · Ministerio de Servicios Publicos · Provincia de Cordoba</footer>
 </div>
 
@@ -485,11 +620,19 @@ let currentLoteSessionId = null;
 
 // ===================== MODULOS =====================
 function selectModule(mod) {
-    if (mod !== 'compras') { alertProximamente(mod); return; }
-    document.getElementById('bcModule').textContent = 'Compras';
-    showScreen('screenAudit');
-    cargarHistorial();
-    cargarSuafEstado();
+    if (mod === 'compras') {
+        document.getElementById('bcModule').textContent = 'Compras';
+        showScreen('screenAudit');
+        cargarHistorial();
+        cargarSuafEstado();
+        return;
+    }
+    if (mod === 'notas_pedido') {
+        showScreen('screenNotasPedido');
+        cargarNotasPedido();
+        return;
+    }
+    alertProximamente(mod);
 }
 
 function alertProximamente(nombre) {
@@ -1067,6 +1210,342 @@ async function cargarHistorial() {
     } catch (e) {
         document.getElementById('histContent').innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-3)">Error cargando historial</div>';
     }
+}
+
+// ===================== NOTAS DE PEDIDO =====================
+let npDatos = null;
+let npFiltro = 'todas';
+
+function switchNpTab(tab, el) {
+    document.querySelectorAll('#npTabs .tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('#screenNotasPedido .tab-panel').forEach(p => p.classList.remove('active'));
+    el.classList.add('active');
+    document.getElementById('np-tp-' + tab).classList.add('active');
+    if (tab === 'alertas') cargarNpAlertasHistorial();
+}
+
+function setNpFiltro(filtro, btn) {
+    npFiltro = filtro;
+    document.querySelectorAll('.np-chip').forEach(c => c.classList.toggle('active', c.dataset.filtro === filtro));
+    if (btn) btn.classList.add('active');
+    filtrarNpLocal();
+}
+
+async function cargarNotasPedido() {
+    try {
+        const resp = await fetch('/api/notas-pedido');
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'Error al cargar Notas de pedido');
+        npDatos = data;
+        renderNpTodo();
+    } catch (e) {
+        document.getElementById('npTablaWrap').innerHTML =
+            `<div class="suaf-msg-err">${_esc(e.message)}</div>`;
+    }
+}
+
+function renderNpTodo() {
+    if (!npDatos) return;
+    const r = npDatos.resumen || {};
+    document.getElementById('npKpis').innerHTML = `
+        <div class="np-kpi" onclick="setNpFiltro('todas')">
+            <div class="kpi-lbl">Total notas registradas</div>
+            <div class="kpi-val">${_fmtNum(r.total)}</div>
+        </div>
+        <div class="np-kpi warn" onclick="setNpFiltro('a_autorizar')">
+            <div class="kpi-lbl">⚠️ A autorizar (&gt;1 día hábil)</div>
+            <div class="kpi-val">${_fmtNum(r.alerta_a_autorizar)}</div>
+        </div>
+        <div class="np-kpi err" onclick="setNpFiltro('anular')">
+            <div class="kpi-lbl">🚫 Autorizado (&gt;2 días — Anular)</div>
+            <div class="kpi-val">${_fmtNum(r.alerta_anular)}</div>
+        </div>
+        <div class="np-kpi info" onclick="setNpFiltro('sin_obs')">
+            <div class="kpi-lbl">📝 Pendientes de observaciones</div>
+            <div class="kpi-val">${_fmtNum(r.sin_observaciones)}</div>
+        </div>`;
+
+    // Sync info
+    const sync = npDatos.ultima_sync;
+    const syncEl = document.getElementById('npSyncInfo');
+    if (!sync) {
+        syncEl.className = 'suaf-card vacio';
+        syncEl.innerHTML = 'Todavía no se sincronizó ningún reporte de Notas de Pedido.';
+    } else {
+        syncEl.className = 'suaf-card';
+        syncEl.innerHTML = `
+            <div class="suaf-title">✅ Última sincronización</div>
+            <div class="suaf-row"><span>Fecha</span><span>${_esc(_fmtFechaHora(sync.fecha))}</span></div>
+            <div class="suaf-row"><span>Origen</span><span>${_esc(sync.origen || '—')}${sync.archivo ? ' · ' + _esc(sync.archivo) : ''}</span></div>
+            <div class="suaf-row"><span>Notas procesadas</span><span>${_fmtNum(sync.procesadas)} (${_fmtNum(sync.nuevas)} nuevas · ${_fmtNum(sync.cambios_estado)} cambios de estado)</span></div>`;
+    }
+    document.getElementById('npBotEstado').innerHTML = npDatos.bot_configurado
+        ? '<span class="badge ok">✅ BOT_API_KEY configurado en el servidor</span>'
+        : '<span class="badge warn">⚠️ Falta definir BOT_API_KEY en Render para habilitar el acceso del bot</span>';
+
+    // SMTP + destinatarios
+    const smtp = npDatos.smtp || {};
+    document.getElementById('npSmtpCard').innerHTML = smtp.configurado
+        ? `<div class="suaf-title">✅ Correo SMTP configurado</div>
+           <div class="suaf-row"><span>Servidor</span><span>${_esc(smtp.host)}:${_esc(smtp.puerto)}</span></div>
+           <div class="suaf-row"><span>Remitente</span><span>${_esc(smtp.remitente)}</span></div>`
+        : `<div class="suaf-title">⚠️ Correo SMTP pendiente de configurar</div>
+           <div class="c30-motivo">Definí <code>SMTP_HOST</code>, <code>SMTP_PORT</code> (ej. 587), <code>SMTP_USER</code> y <code>SMTP_PASS</code> en las variables de entorno de Render para habilitar el envío automático de alertas por mail.</div>`;
+
+    const destArea = document.getElementById('npDestinatarios');
+    destArea.value = (npDatos.destinatarios || []).join(', ');
+    const puede = Boolean(npDatos.puede_editar_config);
+    destArea.disabled = !puede;
+    document.getElementById('btnGuardarDest').style.display = puede ? 'inline-flex' : 'none';
+    if (!puede) {
+        document.getElementById('npDestHint').textContent = 'Solo un administrador puede modificar los destinatarios de alertas.';
+    }
+
+    filtrarNpLocal();
+    renderNpAlertasPreview();
+}
+
+function filtrarNpLocal() {
+    if (!npDatos) return;
+    const q = (document.getElementById('npBuscar').value || '').trim().toLowerCase();
+    let lista = npDatos.notas || [];
+    if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
+    else if (npFiltro === 'anular') lista = lista.filter(n => n.alerta === 'anular');
+    else if (npFiltro === 'sin_obs') lista = lista.filter(n => !n.observaciones_completas);
+    if (q) {
+        lista = lista.filter(n =>
+            [n.nro_nota, n.estado, n.area, n.solicitante, n.descripcion, n.observaciones, n.expediente]
+                .some(v => String(v || '').toLowerCase().includes(q))
+        );
+    }
+
+    const wrap = document.getElementById('npTablaWrap');
+    if (!lista.length) {
+        wrap.innerHTML = '<div style="text-align:center;padding:28px;color:var(--text-3);font-size:0.9em;">No hay notas de pedido para mostrar con este filtro.</div>';
+        return;
+    }
+    wrap.innerHTML = `<table class="dtable">
+        <thead><tr>
+            <th>N° Nota</th><th>Estado</th><th>Último cambio</th><th>Días háb.</th>
+            <th>Alerta</th><th>Área / Solicitante</th><th>Importe</th><th>Observaciones</th><th></th>
+        </tr></thead><tbody>` +
+        lista.map(n => {
+            const badgeAlerta = n.alerta === 'anular'
+                ? '<span class="badge fail">🚫 Anular (&gt;2d)</span>'
+                : n.alerta === 'a_autorizar'
+                ? '<span class="badge warn">⚠️ A autorizar (&gt;1d)</span>'
+                : '<span style="color:var(--text-3)">—</span>';
+            const obsTxt = n.observaciones
+                ? _esc(n.observaciones)
+                : (n.observaciones_completas
+                    ? '<span style="color:var(--text-3)">(sin observaciones en SUAF)</span>'
+                    : '<span class="badge warn" style="font-size:0.72em;">Pendiente bot</span>');
+            return `<tr>
+                <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}${n.ejercicio ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.ejercicio) + '</span>' : ''}</td>
+                <td>${_esc(n.estado)}</td>
+                <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
+                <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
+                <td style="white-space:nowrap">${badgeAlerta}</td>
+                <td>${_esc(n.area || '—')}${n.solicitante ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.solicitante) + '</span>' : ''}</td>
+                <td style="font-family:var(--mono);white-space:nowrap">${_money(n.importe)}</td>
+                <td class="np-obs">${obsTxt}</td>
+                <td style="white-space:nowrap">
+                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalObs(this.dataset.nro)">✏️</button>
+                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalHistNp(this.dataset.nro)">🕒</button>
+                </td>
+            </tr>`;
+        }).join('') +
+        `</tbody></table>`;
+}
+
+function renderNpAlertasPreview() {
+    const el = document.getElementById('npAlertasPreview');
+    const notas = (npDatos && npDatos.notas) || [];
+    const aAut = notas.filter(n => n.alerta === 'a_autorizar');
+    const anular = notas.filter(n => n.alerta === 'anular');
+    const bloque = (titulo, lista, cls) => {
+        if (!lista.length) return `<div class="suaf-card" style="color:var(--text-3);">${titulo}: sin notas vencidas.</div>`;
+        return `<div class="suaf-card">
+            <div class="suaf-title"><span class="badge ${cls}">${lista.length}</span> ${titulo}</div>
+            <table class="dtable"><thead><tr><th>N° Nota</th><th>Último cambio</th><th>Días hábiles</th><th>Área</th><th>Observaciones</th></tr></thead><tbody>` +
+            lista.map(n => `<tr>
+                <td style="font-family:var(--mono)">${_esc(n.nro_nota)}</td>
+                <td style="font-family:var(--mono)">${_esc(n.fecha_ultimo_cambio_estado)}</td>
+                <td style="font-family:var(--mono)">${n.dias_habiles}</td>
+                <td>${_esc(n.area || '—')}</td>
+                <td class="np-obs">${_esc(n.observaciones || '—')}</td>
+            </tr>`).join('') + `</tbody></table></div>`;
+    };
+    el.innerHTML =
+        bloque('Notas en "A autorizar" hace más de 1 día hábil', aAut, 'warn') +
+        bloque('Notas en "Autorizado" hace más de 2 días hábiles (ANULAR)', anular, 'fail');
+}
+
+function handleDropNp(ev) {
+    ev.preventDefault();
+    document.getElementById('dropZoneNp').classList.remove('drag-over');
+    const f = ev.dataTransfer.files[0];
+    if (f) handleNpFile(f);
+}
+
+function _npSyncMsg(htmlTxt, cls) {
+    const m = document.getElementById('npSyncMsg');
+    m.style.display = 'block';
+    m.innerHTML = `<div class="${cls}">${htmlTxt}</div>`;
+}
+
+async function handleNpFile(file) {
+    if (!file) return;
+    const low = file.name.toLowerCase();
+    if (!low.endsWith('.csv') && !low.endsWith('.xlsx')) {
+        _npSyncMsg('El archivo debe ser .csv o .xlsx', 'suaf-msg-err');
+        return;
+    }
+    _npSyncMsg(`Sincronizando ${_esc(file.name)}...`, 'suaf-msg-ok');
+    const fd = new FormData();
+    fd.append('archivo', file);
+    if (document.getElementById('npEnviarAlSubir').checked) fd.append('enviar_alertas', '1');
+    try {
+        const resp = await fetch('/api/notas-pedido/sync', { method: 'POST', body: fd });
+        const data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || 'Error al sincronizar');
+        const s = data.sync;
+        let msg = `Listo: ${_fmtNum(s.procesadas)} notas procesadas (${_fmtNum(s.nuevas)} nuevas, ${_fmtNum(s.cambios_estado)} cambios de estado).`;
+        if (data.alertas) {
+            msg += data.alertas.ok ? ' ' + _esc(data.alertas.mensaje || '') : ' Alerta: ' + _esc(data.alertas.error || '');
+        }
+        _npSyncMsg(msg, 'suaf-msg-ok');
+        await cargarNotasPedido();
+    } catch (e) {
+        _npSyncMsg(_esc(e.message), 'suaf-msg-err');
+    } finally {
+        document.getElementById('npFileInput').value = '';
+    }
+}
+
+async function guardarNpDestinatarios() {
+    const msg = document.getElementById('npAlertasMsg');
+    try {
+        const resp = await fetch('/api/notas-pedido/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ destinatarios: document.getElementById('npDestinatarios').value }),
+        });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudo guardar.');
+        msg.style.color = 'var(--success)';
+        msg.textContent = `Guardado (${j.destinatarios.length} destinatario/s).`;
+        await cargarNotasPedido();
+    } catch (e) {
+        msg.style.color = 'var(--error)';
+        msg.textContent = e.message;
+    }
+}
+
+async function enviarNpAlertas(forzar) {
+    const msg = document.getElementById('npAlertasMsg');
+    msg.style.color = 'var(--text-2)';
+    msg.textContent = 'Evaluando y enviando alertas...';
+    try {
+        const resp = await fetch('/api/notas-pedido/alertas/enviar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ forzar: Boolean(forzar) }),
+        });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudieron enviar las alertas.');
+        msg.style.color = 'var(--success)';
+        msg.textContent = j.mensaje || 'Alertas procesadas.';
+        await cargarNotasPedido();
+        await cargarNpAlertasHistorial();
+    } catch (e) {
+        msg.style.color = 'var(--error)';
+        msg.textContent = e.message;
+        await cargarNpAlertasHistorial();
+    }
+}
+
+async function cargarNpAlertasHistorial() {
+    const el = document.getElementById('npAlertasHist');
+    try {
+        const resp = await fetch('/api/notas-pedido/alertas/historial');
+        const data = await resp.json();
+        const hist = data.historial || [];
+        if (!hist.length) {
+            el.innerHTML = '<div style="color:var(--text-3);font-size:0.86em;">Todavía no se enviaron alertas por mail.</div>';
+            return;
+        }
+        el.innerHTML = `<div class="suaf-title" style="margin-bottom:8px;">Historial de alertas enviadas</div>
+            <table class="dtable"><thead><tr><th>Fecha</th><th>Tipo</th><th>Cant.</th><th>Destinatarios</th><th>Resultado</th></tr></thead><tbody>` +
+            hist.map(h => `<tr>
+                <td style="font-family:var(--mono);white-space:nowrap">${_esc(h.fecha)}</td>
+                <td>${_esc(h.tipo)}</td>
+                <td style="font-family:var(--mono)">${_fmtNum(h.cantidad)}</td>
+                <td style="font-size:0.82em">${_esc(h.destinatarios)}</td>
+                <td>${h.enviado_ok ? '<span class="badge ok">Enviado</span>' : '<span class="badge fail">Error</span> <span class="c30-motivo">' + _esc(h.detalle) + '</span>'}</td>
+            </tr>`).join('') + `</tbody></table>`;
+    } catch (e) {
+        el.innerHTML = '';
+    }
+}
+
+function abrirModalObs(nro) {
+    const nota = (npDatos && npDatos.notas || []).find(n => n.nro_nota === nro);
+    if (!nota) return;
+    document.getElementById('npModalTitulo').textContent = `Observaciones · Nota ${nro}`;
+    document.getElementById('npModalCuerpo').innerHTML = `
+        <div class="c30-motivo" style="margin-bottom:8px;">Estado actual: <b>${_esc(nota.estado)}</b> · Último cambio: ${_esc(nota.fecha_ultimo_cambio_estado)}</div>
+        <textarea id="npEditObs" class="np-textarea" style="min-height:130px;font-family:var(--font)">${_esc(nota.observaciones || '')}</textarea>
+        <div id="npObsMsg" class="c30-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+            <button class="btn btn-ghost" style="padding:8px 16px;" onclick="cerrarNpModal()">Cancelar</button>
+            <button class="btn btn-primary" style="padding:8px 18px;" data-nro="${_esc(nro)}" onclick="guardarObsManual(this.dataset.nro)">Guardar observaciones</button>
+        </div>`;
+    document.getElementById('npModal').classList.add('open');
+}
+
+async function guardarObsManual(nro) {
+    const msg = document.getElementById('npObsMsg');
+    try {
+        const resp = await fetch('/api/notas-pedido/observaciones', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ nro_nota: nro, observaciones: document.getElementById('npEditObs').value }),
+        });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'Error guardando observaciones');
+        cerrarNpModal();
+        await cargarNotasPedido();
+    } catch (e) {
+        msg.style.color = 'var(--error)';
+        msg.textContent = e.message;
+    }
+}
+
+async function abrirModalHistNp(nro) {
+    document.getElementById('npModalTitulo').textContent = `Historial de estados · Nota ${nro}`;
+    document.getElementById('npModalCuerpo').innerHTML = '<div class="c30-motivo">Cargando historial...</div>';
+    document.getElementById('npModal').classList.add('open');
+    try {
+        const resp = await fetch('/api/notas-pedido/' + encodeURIComponent(nro) + '/historial');
+        const data = await resp.json();
+        const h = data.historial || [];
+        document.getElementById('npModalCuerpo').innerHTML = !h.length
+            ? '<div class="c30-motivo">Sin movimientos registrados.</div>'
+            : `<table class="dtable"><thead><tr><th>Fecha</th><th>Estado anterior</th><th>Estado nuevo</th><th>Origen</th></tr></thead><tbody>` +
+              h.map(x => `<tr>
+                  <td style="font-family:var(--mono)">${_esc(x.fecha)}</td>
+                  <td>${_esc(x.estado_anterior || '(alta)')}</td>
+                  <td><b>${_esc(x.estado_nuevo)}</b></td>
+                  <td>${_esc(x.origen || '—')}</td>
+              </tr>`).join('') + `</tbody></table>`;
+    } catch (e) {
+        document.getElementById('npModalCuerpo').innerHTML = '<div class="suaf-msg-err">No se pudo cargar el historial.</div>';
+    }
+}
+
+function cerrarNpModal() {
+    document.getElementById('npModal').classList.remove('open');
 }
 </script>
 </body>

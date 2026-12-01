@@ -27,6 +27,7 @@ from extractor import procesar_carpeta
 from validador import ejecutar_auditoria, EstadoValidacion
 from suaf import almacen_suaf, ErrorSuaf, parsear_fecha
 import registro as reg
+import notas_pedido as np_mod
 from sqlalchemy import select
 import db
 import auth
@@ -1287,6 +1288,126 @@ def consumo_30_dias_excel():
 @app.route('/api/suaf/estado')
 def estado_suaf():
     return jsonify(almacen_suaf.estado())
+
+
+# ============================================================
+# Notas de Pedido (SUAF + bot local + alertas por mail)
+# ============================================================
+
+@app.route('/api/notas-pedido')
+def api_notas_pedido():
+    datos = np_mod.listar_notas(
+        estado=request.args.get('estado') or None,
+        alerta=request.args.get('alerta') or None,
+        sin_obs=request.args.get('sin_obs') in ('1', 'true', 'si'),
+        busqueda=request.args.get('q') or None,
+    )
+    datos['puede_editar_config'] = bool(g.usuario and g.usuario.get('es_admin'))
+    return jsonify(datos)
+
+
+@app.route('/api/notas-pedido/<path:nro_nota>/historial')
+def api_nota_pedido_historial(nro_nota):
+    return jsonify({'nro_nota': nro_nota, 'historial': np_mod.obtener_historial_nota(nro_nota)})
+
+
+@app.route('/api/notas-pedido/sync', methods=['POST'])
+def api_notas_pedido_sync():
+    """Recibe el reporte de Notas de Pedido (archivo .csv/.xlsx o JSON del bot)."""
+    origen = auth.usuario_actual() or 'bot'
+    enviar_alertas = False
+    try:
+        if 'archivo' in request.files:
+            archivo = request.files['archivo']
+            if not archivo or not archivo.filename:
+                return jsonify({'error': 'No se envió ningún archivo.'}), 400
+            nombre = secure_filename(archivo.filename) or archivo.filename
+            if not nombre.lower().endswith(('.csv', '.xlsx')):
+                return jsonify({'error': 'El archivo debe ser .csv o .xlsx.'}), 400
+            notas = np_mod.parsear_archivo_notas(archivo.stream, nombre)
+            res = np_mod.sincronizar_notas(notas, origen=origen, nombre_archivo=nombre)
+            enviar_alertas = request.form.get('enviar_alertas') in ('1', 'true', 'si')
+        else:
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or 'notas' not in payload:
+                return jsonify({'error': 'Enviá un archivo (.csv/.xlsx) o JSON con la clave "notas".'}), 400
+            notas = np_mod.normalizar_notas_json(payload.get('notas'))
+            res = np_mod.sincronizar_notas(notas, origen=origen, nombre_archivo=payload.get('archivo'))
+            enviar_alertas = bool(payload.get('enviar_alertas'))
+
+        resp = {'ok': True, 'sync': res}
+        if enviar_alertas:
+            try:
+                resp['alertas'] = np_mod.enviar_alertas(origen=origen, forzar=False)
+            except np_mod.ErrorNotasPedido as e:
+                resp['alertas'] = {'ok': False, 'error': str(e)}
+        return jsonify(resp)
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        logger.error(f"Error sincronizando Notas de Pedido: {e}", exc_info=True)
+        return jsonify({'error': f'Error al procesar Notas de Pedido: {str(e)}'}), 500
+
+
+@app.route('/api/notas-pedido/sin-observaciones')
+def api_notas_sin_observaciones():
+    """Devuelve las notas pendientes de cargar observaciones (para el bot local)."""
+    incluir_vacias = request.args.get('incluir_vacias') in ('1', 'true', 'si')
+    pendientes = np_mod.notas_sin_observaciones(incluir_vacias=incluir_vacias)
+    return jsonify({'total': len(pendientes), 'notas': pendientes})
+
+
+@app.route('/api/notas-pedido/observaciones', methods=['POST'])
+def api_notas_subir_observaciones():
+    """Recibe observaciones de una nota ({nro_nota, observaciones}) o en lote ({observaciones: [...]})."""
+    payload = request.get_json(silent=True) or {}
+    items = payload.get('observaciones') if isinstance(payload.get('observaciones'), list) else payload
+    try:
+        res = np_mod.actualizar_observaciones(items, origen=auth.usuario_actual() or 'bot')
+        return jsonify({'ok': True, **res})
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/notas-pedido/config', methods=['POST'])
+@auth.solo_admin
+def api_notas_config():
+    """Guarda el listado único de destinatarios de alertas por mail (solo admin)."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        dest = np_mod.guardar_destinatarios(payload.get('destinatarios', ''), auth.usuario_actual())
+        return jsonify({'ok': True, 'destinatarios': dest})
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/notas-pedido/alertas/enviar', methods=['POST'])
+def api_notas_enviar_alertas():
+    """Evalúa y envía alertas por mail (>1 día hábil 'A autorizar' y >2 días hábiles 'Autorizado')."""
+    payload = request.get_json(silent=True) or {}
+    forzar = bool(payload.get('forzar', False))
+    try:
+        res = np_mod.enviar_alertas(origen=auth.usuario_actual() or 'bot', forzar=forzar)
+        return jsonify(res)
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/notas-pedido/alertas/historial')
+def api_notas_alertas_historial():
+    return jsonify({'historial': np_mod.historial_alertas()})
+
+
+@app.route('/api/notas-pedido/exportar')
+def api_notas_exportar():
+    datos = np_mod.listar_notas()
+    buf = np_mod.generar_excel_notas(datos['notas'])
+    return send_file(
+        buf,
+        as_attachment=True,
+        download_name=f"notas_de_pedido_{db.hoy_ar().strftime('%Y%m%d')}.xlsx",
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
 
 
 # Al iniciar: crea las tablas que falten y trae el último SUAF cargado (si hay).

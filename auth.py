@@ -9,6 +9,7 @@ Usuarios y login del Gatekeeper.
 
 import hmac
 import logging
+import os
 import secrets
 import time
 from functools import wraps
@@ -97,6 +98,21 @@ def _csrf_valido():
     return bool(esperado and recibido and hmac.compare_digest(str(esperado), str(recibido)))
 
 
+def _token_bot_valido():
+    """Permite que el bot local se autentique con BOT_API_KEY solo en /api/notas-pedido/*."""
+    if not request.path.startswith('/api/notas-pedido'):
+        return False
+    esperado = os.environ.get('BOT_API_KEY', '').strip()
+    if not esperado:
+        return False
+    recibido = request.headers.get('X-Bot-Token', '').strip()
+    if not recibido:
+        aut = request.headers.get('Authorization', '').strip()
+        if aut.lower().startswith('bearer '):
+            recibido = aut[7:].strip()
+    return bool(recibido and hmac.compare_digest(esperado, recibido))
+
+
 # ============================================================
 # Operaciones con usuarios (también las usa usuarios.py)
 # ============================================================
@@ -160,6 +176,11 @@ def proteger(app):
     def _exigir_login():
         g.usuario = None
         g.csrf_error = False
+        g.es_bot = False
+        if _token_bot_valido():
+            g.es_bot = True
+            g.usuario = {'usuario': 'bot_suaf', 'nombre': 'Bot SUAF', 'es_admin': False, 'activo': True}
+            return
         nombre = session.get('usuario')
         if nombre:
             u = buscar_usuario(nombre)

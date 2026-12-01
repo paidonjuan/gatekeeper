@@ -16,3 +16,13 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false        # se pega a mano: la cadena de conexión de Supabase (Session pooler)
+      - key: BOT_API_KEY
+        sync: false        # opcional: clave secreta para que el bot local sincronice Notas de pedido
+      - key: SMTP_HOST
+        sync: false        # opcional: ej. smtp.gmail.com (para alertas por mail de Notas de pedido)
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false        # opcional: correo remitente SMTP
+      - key: SMTP_PASS
+        sync: false        # opcional: contraseña de aplicación SMTP

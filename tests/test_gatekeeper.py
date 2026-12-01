@@ -30,6 +30,7 @@ import app as gk_app  # noqa: E402
 import auth  # noqa: E402
 import db  # noqa: E402
 import extractor  # noqa: E402
+import notas_pedido as np_mod  # noqa: E402
 import registro as reg  # noqa: E402
 import suaf  # noqa: E402
 import validador  # noqa: E402
@@ -88,7 +89,8 @@ class TestGatekeeper(unittest.TestCase):
     def setUp(self):
         with db.engine.begin() as cx:
             for tabla in (
-                db.suaf_filas, db.suaf_reportes, db.decisiones_computa,
+                db.notas_pedido_alertas_log, db.notas_pedido_historial, db.notas_de_pedido,
+                db.sistema, db.suaf_filas, db.suaf_reportes, db.decisiones_computa,
                 db.topes_cargo, db.facturas_firmadas, db.auditorias, db.usuarios,
             ):
                 cx.execute(tabla.delete())
@@ -358,6 +360,158 @@ class TestGatekeeper(unittest.TestCase):
         })
         self.assertEqual(r_mc_ok.status_code, 200)
         self.assertIn('Contraseña cambiada', r_mc_ok.data.decode('utf-8'))
+
+    # ---- Notas de pedido (días hábiles, sync, observaciones, alertas y bot API) ----
+    def test_dias_habiles_excluye_fin_de_semana(self):
+        # Viernes 06/03/2026 10:00 -> Lunes 09/03/2026 10:00 = 1.0 día hábil exacto
+        viernes = datetime(2026, 3, 6, 10, 0, 0)
+        lunes_10 = datetime(2026, 3, 9, 10, 0, 0)
+        lunes_11 = datetime(2026, 3, 9, 11, 0, 0)
+        martes_11 = datetime(2026, 3, 10, 11, 0, 0)
+        self.assertAlmostEqual(np_mod.dias_habiles_desde(viernes, lunes_10), 1.0, places=4)
+        self.assertGreater(np_mod.dias_habiles_desde(viernes, lunes_11), 1.0)
+        self.assertGreater(np_mod.dias_habiles_desde(viernes, martes_11), 2.0)
+
+        # Jueves 05/03/2026 10:00 -> Lunes 09/03/2026 11:00 > 2 días hábiles
+        jueves = datetime(2026, 3, 5, 10, 0, 0)
+        self.assertGreater(np_mod.dias_habiles_desde(jueves, lunes_11), 2.0)
+
+    def test_notas_pedido_sync_cambios_estado_y_observaciones(self):
+        t0 = datetime(2026, 3, 2, 9, 0, 0)  # lunes
+        csv1 = (
+            "NRO_NOTA_PEDIDO;ESTADO;AREA;IMPORTE;FECHA_ESTADO\n"
+            "NP-100;A autorizar;Compras;125000,50;02/03/2026 09:00:00\n"
+            "NP-200;Autorizado;Obras;80000,00;02/03/2026 09:00:00\n"
+        ).encode('utf-8')
+        notas = np_mod.parsear_archivo_notas(csv1, 'reporte_np.csv')
+        res1 = np_mod.sincronizar_notas(notas, origen='bot_suaf', nombre_archivo='reporte_np.csv')
+        self.assertEqual(res1['nuevas'], 2)
+        self.assertEqual(res1['cambios_estado'], 0)
+
+        # Ambas aparecen pendientes de observaciones para el bot
+        pend = np_mod.notas_sin_observaciones()
+        self.assertEqual({p['nro_nota'] for p in pend}, {'NP-100', 'NP-200'})
+
+        # El bot carga observaciones (una con texto y otra vacía en SUAF)
+        np_mod.actualizar_observaciones([
+            {'nro_nota': 'NP-100', 'observaciones': 'Urgente para hospital'},
+            {'nro_nota': 'NP-200', 'observaciones': ''},
+        ], origen='bot_suaf')
+        self.assertEqual(np_mod.notas_sin_observaciones(), [])
+
+        # Re-sync: NP-100 sigue en 'A autorizar' (no debe pisar fecha ni obs), NP-200 pasa a 'Anulada'
+        csv2 = (
+            "NRO_NOTA_PEDIDO;ESTADO;AREA;IMPORTE\n"
+            "NP-100;A autorizar;Compras;125000,50\n"
+            "NP-200;Anulada;Obras;80000,00\n"
+        ).encode('utf-8')
+        res2 = np_mod.sincronizar_notas(np_mod.parsear_archivo_notas(csv2, 'rep2.csv'), origen='bot_suaf')
+        self.assertEqual(res2['nuevas'], 0)
+        self.assertEqual(res2['cambios_estado'], 1)
+
+        lista = {n['nro_nota']: n for n in np_mod.listar_notas(ahora=t0 + timedelta(days=2))['notas']}
+        self.assertEqual(lista['NP-100']['fecha_ultimo_cambio_iso'], '2026-03-02T09:00:00')
+        self.assertEqual(lista['NP-100']['observaciones'], 'Urgente para hospital')
+        self.assertEqual(len(np_mod.obtener_historial_nota('NP-200')), 2)
+
+    def test_notas_pedido_alertas_mail_y_no_duplica_en_el_dia(self):
+        # Lunes 02/03 09:00 -> Jueves 05/03 10:00 = 3+ días hábiles
+        np_mod.sincronizar_notas([
+            {'nro_nota': 'NP-AUT', 'estado': 'A autorizar', 'fecha_estado': '03/03/2026 09:00:00', 'area': 'A1'},
+            {'nro_nota': 'NP-ANU', 'estado': 'Autorizado', 'fecha_estado': '02/03/2026 09:00:00', 'area': 'A2'},
+            {'nro_nota': 'NP-OK', 'estado': 'A autorizar', 'fecha_estado': '05/03/2026 08:00:00', 'area': 'A3'},
+        ], origen='bot')
+        np_mod.guardar_destinatarios('destino1@cba.gov.ar, destino2@cba.gov.ar', 'admin')
+
+        enviados = []
+
+        def fake_smtp(dest, asunto, txt, html_body):
+            enviados.append((dest, asunto, txt, html_body))
+
+        ahora = datetime(2026, 3, 5, 10, 0, 0)  # jueves
+        r1 = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora, _enviador=fake_smtp)
+        self.assertEqual(r1['enviados'], 2)
+        self.assertEqual(r1['a_autorizar'], 1)
+        self.assertEqual(r1['anular'], 1)
+        self.assertEqual(len(enviados), 2)
+        self.assertIn('NP-AUT', enviados[0][2])
+        self.assertIn('NP-ANU', enviados[1][2])
+        self.assertNotIn('NP-OK', enviados[0][2])
+
+        # Segundo intento el mismo día sin forzar -> 0 correos
+        r2 = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora + timedelta(hours=2), _enviador=fake_smtp)
+        self.assertEqual(r2['enviados'], 0)
+        self.assertEqual(len(enviados), 2)
+
+        # Con forzar=True -> vuelve a enviar ambos
+        r3 = np_mod.enviar_alertas(origen='admin', forzar=True, ahora=ahora + timedelta(hours=3), _enviador=fake_smtp)
+        self.assertEqual(r3['enviados'], 2)
+        self.assertEqual(len(np_mod.historial_alertas()), 4)
+
+    def test_notas_pedido_api_bot_token_y_pantalla(self):
+        client = gk_app.app.test_client()
+        with mock.patch.dict(os.environ, {'BOT_API_KEY': 'secreto-bot-123'}):
+            # Token inválido -> 401
+            self.assertEqual(
+                client.get('/api/notas-pedido/sin-observaciones', headers={'X-Bot-Token': 'malo'}).status_code,
+                401,
+            )
+            # Bot con token válido sincroniza JSON sin login ni CSRF
+            r_sync = client.post(
+                '/api/notas-pedido/sync',
+                json={'notas': [{'nro_nota': 'NP-500', 'estado': 'A autorizar', 'area': 'Sistemas'}]},
+                headers={'X-Bot-Token': 'secreto-bot-123'},
+            )
+            self.assertEqual(r_sync.status_code, 200)
+            self.assertEqual(r_sync.get_json()['sync']['nuevas'], 1)
+
+            # Bot consulta pendientes y sube observaciones
+            r_pend = client.get(
+                '/api/notas-pedido/sin-observaciones',
+                headers={'Authorization': 'Bearer secreto-bot-123'},
+            )
+            self.assertEqual(r_pend.status_code, 200)
+            self.assertEqual(r_pend.get_json()['total'], 1)
+
+            r_obs = client.post(
+                '/api/notas-pedido/observaciones',
+                json={'nro_nota': 'NP-500', 'observaciones': 'Copiado desde SUAF'},
+                headers={'X-Bot-Token': 'secreto-bot-123'},
+            )
+            self.assertEqual(r_obs.status_code, 200)
+            self.assertEqual(r_obs.get_json()['actualizadas'], 1)
+
+            # El bot NO puede modificar destinatarios (solo admin) ni acceder a /api/historial
+            self.assertEqual(
+                client.post(
+                    '/api/notas-pedido/config',
+                    json={'destinatarios': 'otro@cba.gov.ar'},
+                    headers={'X-Bot-Token': 'secreto-bot-123'},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.get('/api/historial', headers={'X-Bot-Token': 'secreto-bot-123'}).status_code,
+                401,
+            )
+
+        # Usuario admin en web: puede ver módulo, guardar destinatarios y bajar Excel
+        csrf = _login_cliente(client)
+        html = client.get('/').data.decode('utf-8')
+        self.assertIn('screenNotasPedido', html)
+        self.assertIn("selectModule('notas_pedido')", html)
+
+        r_cfg = client.post(
+            '/api/notas-pedido/config',
+            json={'destinatarios': 'alertas@cba.gov.ar'},
+            headers={'X-CSRF-Token': csrf},
+        )
+        self.assertEqual(r_cfg.status_code, 200)
+
+        r_xls = client.get('/api/notas-pedido/exportar')
+        self.assertEqual(r_xls.status_code, 200)
+        wb = load_workbook(io.BytesIO(r_xls.data))
+        self.assertIn('Notas de pedido', wb.sheetnames)
 
 
 if __name__ == '__main__':

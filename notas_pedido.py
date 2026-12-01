@@ -1,0 +1,938 @@
+"""
+Módulo de Notas de Pedido (SUAF) para Gatekeeper v3.0.
+
+Flujo diseñado para trabajar junto a un bot local (o carga manual de archivo):
+1. El bot descarga el reporte de Notas de Pedido de SUAF y lo envía a /api/notas-pedido/sync.
+2. Gatekeeper inserta/actualiza la tabla `notas_de_pedido` y registra automáticamente
+   `fecha_ultimo_cambio_estado` (solo cambia cuando el estado realmente cambia).
+3. El bot consulta /api/notas-pedido/sin-observaciones, entra nota por nota en SUAF y sube
+   las observaciones a /api/notas-pedido/observaciones.
+4. Al evaluar alertas (automáticamente tras el sync o desde la pantalla):
+   - Estado "A autorizar" con más de 1 día hábil -> alerta por mail.
+   - Estado "Autorizado" con más de 2 días hábiles -> alerta por mail (anular).
+"""
+
+import csv
+import html
+import io
+import logging
+import os
+import re
+import smtplib
+import unicodedata
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from sqlalchemy import select, update
+
+import db
+from extractor import normalizar_monto
+from suaf import limpiar_celda
+
+logger = logging.getLogger('gatekeeper.notas_pedido')
+
+CLAVE_DESTINATARIOS = 'np_destinatarios_alerta'
+CLAVE_ULTIMA_SYNC = 'np_ultima_sync'
+
+DIAS_ALERTA_A_AUTORIZAR = 1.0
+DIAS_ALERTA_ANULAR = 2.0
+
+ESTADOS_A_AUTORIZAR = {
+    'a autorizar',
+    'pendiente de autorizacion',
+    'pendiente autorizacion',
+    'para autorizar',
+    'en autorizacion',
+}
+
+ESTADOS_AUTORIZADO = {
+    'autorizado',
+    'autorizada',
+}
+
+_RE_EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+class ErrorNotasPedido(Exception):
+    """Error de validación de archivo o datos de Notas de Pedido."""
+
+
+# ============================================================
+# Normalización, fechas y días hábiles
+# ============================================================
+
+def _norm_texto(valor):
+    """Sin tildes, minúsculas y espacios simples."""
+    s = unicodedata.normalize('NFKD', str(valor or ''))
+    s = ''.join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r'\s+', ' ', s).strip().lower()
+
+
+def _norm_clave_col(valor):
+    """Normaliza encabezados de CSV/Excel para mapeo flexible."""
+    s = _norm_texto(valor)
+    return re.sub(r'[^a-z0-9]+', '_', s).strip('_')
+
+
+def normalizar_estado_np(estado):
+    return _norm_texto(estado)
+
+
+def clasificar_estado(estado_norm):
+    if estado_norm in ESTADOS_A_AUTORIZAR:
+        return 'a_autorizar'
+    if estado_norm in ESTADOS_AUTORIZADO:
+        return 'autorizado'
+    return 'otro'
+
+
+def parsear_fecha_hora(valor):
+    """Acepta datetime, ISO o DD/MM/YYYY [HH:MM[:SS]] y devuelve datetime naive o None."""
+    if not valor:
+        return None
+    if isinstance(valor, datetime):
+        return valor.replace(tzinfo=None, microsecond=0)
+    txt = limpiar_celda(valor)
+    if not txt:
+        return None
+    for fmt in (
+        '%Y-%m-%dT%H:%M:%S',
+        '%Y-%m-%d %H:%M:%S',
+        '%Y-%m-%d %H:%M',
+        '%Y-%m-%d',
+        '%d/%m/%Y %H:%M:%S',
+        '%d/%m/%Y %H:%M',
+        '%d/%m/%Y',
+        '%d-%m-%Y %H:%M:%S',
+        '%d-%m-%Y',
+    ):
+        try:
+            return datetime.strptime(txt[:19], fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(txt).replace(tzinfo=None, microsecond=0)
+    except ValueError:
+        return None
+
+
+def dias_habiles_desde(inicio, fin=None):
+    """
+    Calcula la cantidad exacta de días hábiles (lunes a viernes) transcurridos
+    entre `inicio` y `fin`, excluyendo sábados y domingos.
+    Ej.: viernes 10:00 -> lunes 10:00 = 1.0 día hábil.
+    """
+    if not inicio:
+        return 0.0
+    fin = fin or db.ahora_ar()
+    if fin <= inicio:
+        return 0.0
+
+    segundos_habiles = 0.0
+    actual = inicio
+    while actual.date() < fin.date():
+        siguiente_dia = datetime.combine(actual.date() + timedelta(days=1), datetime.min.time())
+        if actual.weekday() < 5:  # lunes=0 .. viernes=4
+            segundos_habiles += (siguiente_dia - actual).total_seconds()
+        actual = siguiente_dia
+    if actual.weekday() < 5:
+        segundos_habiles += (fin - actual).total_seconds()
+    return segundos_habiles / 86400.0
+
+
+def tipo_alerta(estado_norm, fecha_cambio, ahora=None):
+    """Devuelve ('a_autorizar' | 'anular' | None, dias_habiles)."""
+    dias = dias_habiles_desde(fecha_cambio, ahora)
+    cat = clasificar_estado(estado_norm)
+    if cat == 'a_autorizar' and dias > DIAS_ALERTA_A_AUTORIZAR:
+        return 'a_autorizar', dias
+    if cat == 'autorizado' and dias > DIAS_ALERTA_ANULAR:
+        return 'anular', dias
+    return None, dias
+
+
+# ============================================================
+# Parseo flexible de reportes (CSV, Excel .xlsx, JSON)
+# ============================================================
+
+_SINONIMOS_COLUMNAS = {
+    'nro_nota': {
+        'nro_nota', 'nro_nota_pedido', 'numero_nota_pedido', 'numero_nota', 'nro_np',
+        'nota_pedido', 'nota_de_pedido', 'nro_documento', 'numero', 'nro', 'id_nota',
+        'nro_comprobante', 'comprobante', 'nro_referencia', 'referencia',
+    },
+    'ejercicio': {'ejercicio', 'anio', 'ano', 'periodo'},
+    'estado': {
+        'estado', 'estado_nota', 'estado_np', 'estado_nota_pedido', 'estado_cab',
+        'estado_documento', 'situacion',
+    },
+    'observaciones': {'observaciones', 'observacion', 'obs', 'detalle_observaciones'},
+    'fecha_nota': {
+        'fecha', 'fecha_nota', 'fecha_emision', 'fecha_alta', 'fecha_creacion',
+        'fecha_documento', 'fecha_np', 'fecha_pedido',
+    },
+    'fecha_estado': {
+        'fecha_ultimo_cambio_estado', 'fecha_cambio_estado', 'fecha_estado',
+        'fecha_modificacion', 'fecha_actualizacion',
+    },
+    'area': {
+        'area', 'reparticion', 'dependencia', 'oficina', 'saf', 'unidad_ejecutora',
+        'servicio_administrativo', 'organismo', 'jurisdiccion', 'direccion', 'sector',
+    },
+    'solicitante': {'solicitante', 'usuario', 'usuario_alta', 'agente', 'responsable'},
+    'descripcion': {'descripcion', 'concepto', 'objeto', 'detalle', 'asunto', 'motivo', 'glosa'},
+    'importe': {'importe', 'monto', 'total', 'importe_total', 'monto_total', 'monto_estimado', 'importe_estimado'},
+    'expediente': {'expediente', 'nro_expediente', 'expte', 'numero_expediente'},
+}
+
+
+def _mapear_columnas(encabezados):
+    """Asocia cada campo estándar con el índice de columna encontrado en el encabezado."""
+    norm = [_norm_clave_col(h) for h in encabezados]
+    mapa = {}
+    usados = set()
+    for campo, sinonimos in _SINONIMOS_COLUMNAS.items():
+        for i, col in enumerate(norm):
+            if i not in usados and col in sinonimos:
+                mapa[campo] = i
+                usados.add(i)
+                break
+    return mapa, norm
+
+
+def _fila_a_nota(encabezados, valores, mapa):
+    def _val(campo):
+        idx = mapa.get(campo)
+        if idx is None or idx >= len(valores):
+            return ''
+        v = valores[idx]
+        if isinstance(v, datetime):
+            return v.strftime('%d/%m/%Y %H:%M:%S')
+        return limpiar_celda(v)
+
+    nro = _val('nro_nota')
+    estado = _val('estado')
+    if not nro or not estado:
+        return None
+
+    ejercicio = _val('ejercicio')
+    # Si viene ejercicio separado y no está en el número, conservarlo aparte y mantener nro limpio.
+    usados = set(mapa.values())
+    extra = {}
+    for i, h in enumerate(encabezados):
+        if i not in usados and i < len(valores):
+            v = limpiar_celda(valores[i])
+            if v:
+                extra[str(h).strip()] = v
+
+    imp_raw = _val('importe')
+    importe = normalizar_monto(imp_raw) if imp_raw else None
+
+    return {
+        'nro_nota': nro,
+        'ejercicio': ejercicio,
+        'estado': estado,
+        'observaciones': _val('observaciones'),
+        'fecha_nota': _val('fecha_nota'),
+        'fecha_estado': _val('fecha_estado'),
+        'area': _val('area'),
+        'solicitante': _val('solicitante'),
+        'descripcion': _val('descripcion'),
+        'importe': importe,
+        'expediente': _val('expediente'),
+        'datos_extra': extra or None,
+    }
+
+
+def parsear_archivo_notas(fuente, nombre_archivo=''):
+    """Lee un archivo CSV (';' o ',') o Excel (.xlsx) y devuelve lista de dicts de notas."""
+    nombre_lower = (nombre_archivo or '').lower()
+    if isinstance(fuente, (bytes, bytearray)):
+        raw = bytes(fuente)
+    else:
+        raw = fuente.read()
+
+    if not raw:
+        raise ErrorNotasPedido('El archivo está vacío.')
+
+    if nombre_lower.endswith('.xlsx'):
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        ws = wb.active
+        filas_iter = list(ws.iter_rows(values_only=True))
+        wb.close()
+        if not filas_iter:
+            raise ErrorNotasPedido('El archivo Excel no tiene filas.')
+        encabezados = [str(c or '').strip() for c in filas_iter[0]]
+        datos = filas_iter[1:]
+    else:
+        texto = None
+        for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
+            try:
+                texto = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if texto is None:
+            raise ErrorNotasPedido('No se pudo leer la codificación del archivo CSV.')
+        primera_linea = next((l for l in texto.splitlines() if l.strip()), '')
+        delim = ';' if primera_linea.count(';') >= primera_linea.count(',') else ','
+        lector = list(csv.reader(io.StringIO(texto), delimiter=delim))
+        if not lector:
+            raise ErrorNotasPedido('El archivo CSV está vacío.')
+        encabezados = [h.strip().lstrip('\ufeff') for h in lector[0]]
+        datos = lector[1:]
+
+    mapa, _ = _mapear_columnas(encabezados)
+    faltantes = [c for c in ('nro_nota', 'estado') if c not in mapa]
+    if faltantes:
+        raise ErrorNotasPedido(
+            'El archivo debe tener columnas de número de nota y estado '
+            f'(faltan: {", ".join(faltantes)}). Encabezados detectados: {", ".join(encabezados[:12])}'
+        )
+
+    notas = []
+    for fila in datos:
+        if not fila or not any(str(x or '').strip() for x in fila):
+            continue
+        nota = _fila_a_nota(encabezados, fila, mapa)
+        if nota:
+            notas.append(nota)
+    if not notas:
+        raise ErrorNotasPedido('No se encontraron filas válidas con número de nota y estado.')
+    return notas
+
+
+def normalizar_notas_json(lista):
+    """Normaliza una lista de dicts enviada por el bot vía JSON."""
+    if not isinstance(lista, list):
+        raise ErrorNotasPedido('El campo "notas" debe ser una lista.')
+    salida = []
+    for item in lista:
+        if not isinstance(item, dict):
+            continue
+        # Permitir también claves con sinónimos (por si el bot manda encabezados crudos de SUAF).
+        claves = list(item.keys())
+        valores = [item[k] for k in claves]
+        mapa, _ = _mapear_columnas(claves)
+        nota = _fila_a_nota(claves, valores, mapa)
+        if nota:
+            if isinstance(item.get('datos_extra'), dict):
+                base_extra = nota.get('datos_extra') or {}
+                base_extra.update(item['datos_extra'])
+                nota['datos_extra'] = base_extra
+            if item.get('importe') is not None and isinstance(item.get('importe'), (int, float)):
+                nota['importe'] = round(float(item['importe']), 2)
+            salida.append(nota)
+    return salida
+
+
+# ============================================================
+# Persistencia y sincronización
+# ============================================================
+
+def _guardar_sistema(cx, clave, valor):
+    stmt = db.dialect_insert(cx, db.sistema).values(clave=clave, valor=valor).on_conflict_do_update(
+        index_elements=['clave'],
+        set_={'valor': valor},
+    )
+    cx.execute(stmt)
+
+
+def _leer_sistema(clave, defecto=None):
+    with db.engine.connect() as cx:
+        fila = cx.execute(select(db.sistema.c.valor).where(db.sistema.c.clave == clave)).first()
+    return fila.valor if fila else defecto
+
+
+def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
+    """
+    Inserta o actualiza notas en `notas_de_pedido`.
+    - Si la nota es nueva: fija `fecha_ultimo_cambio_estado` (del reporte o ahora_ar) y registra historial.
+    - Si ya existe y cambió `estado_norm`: actualiza `fecha_ultimo_cambio_estado = ahora_ar()` y registra historial.
+    - Si ya existe y NO cambió el estado: conserva intacta `fecha_ultimo_cambio_estado`.
+    - Nunca borra observaciones ya guardadas si el nuevo reporte las trae vacías.
+    """
+    ahora = db.ahora_ar()
+    t = db.notas_de_pedido
+    h = db.notas_pedido_historial
+
+    # Deduplicar por nro_nota dentro del mismo lote (gana la última aparición)
+    por_nro = {}
+    for n in notas:
+        nro = str(n.get('nro_nota') or '').strip()
+        estado = str(n.get('estado') or '').strip()
+        if not nro or not estado:
+            continue
+        por_nro[nro] = n
+
+    if not por_nro:
+        raise ErrorNotasPedido('No hay notas de pedido válidas para sincronizar.')
+
+    nuevas = actualizadas = cambios_estado = 0
+    with db.engine.begin() as cx:
+        existentes = {
+            row['nro_nota']: dict(row)
+            for row in cx.execute(select(t).where(t.c.nro_nota.in_(list(por_nro.keys())))).mappings()
+        }
+        for nro, n in por_nro.items():
+            estado = str(n['estado']).strip()
+            estado_norm = normalizar_estado_np(estado)
+            obs_nueva = str(n.get('observaciones') or '').strip()
+            fecha_est_reporte = parsear_fecha_hora(n.get('fecha_estado'))
+            extra_json = db.a_json(n['datos_extra']) if n.get('datos_extra') else None
+            prev = existentes.get(nro)
+
+            if prev is None:
+                fecha_cambio = fecha_est_reporte or ahora
+                cx.execute(t.insert().values(
+                    nro_nota=nro,
+                    ejercicio=str(n.get('ejercicio') or ''),
+                    estado=estado,
+                    estado_norm=estado_norm,
+                    fecha_ultimo_cambio_estado=fecha_cambio,
+                    observaciones=obs_nueva,
+                    observaciones_completas=bool(obs_nueva),
+                    fecha_nota=str(n.get('fecha_nota') or ''),
+                    area=str(n.get('area') or ''),
+                    solicitante=str(n.get('solicitante') or ''),
+                    descripcion=str(n.get('descripcion') or ''),
+                    importe=float(n['importe']) if n.get('importe') is not None else None,
+                    expediente=str(n.get('expediente') or ''),
+                    datos_extra=extra_json,
+                    primera_vez_vista=ahora,
+                    ultima_actualizacion=ahora,
+                ))
+                cx.execute(h.insert().values(
+                    nro_nota=nro,
+                    estado_anterior=None,
+                    estado_nuevo=estado,
+                    fecha=fecha_cambio,
+                    origen=origen,
+                ))
+                nuevas += 1
+            else:
+                cambio = prev['estado_norm'] != estado_norm
+                valores = {
+                    'estado': estado,
+                    'estado_norm': estado_norm,
+                    'ultima_actualizacion': ahora,
+                }
+                for campo in ('ejercicio', 'fecha_nota', 'area', 'solicitante', 'descripcion', 'expediente'):
+                    v = str(n.get(campo) or '').strip()
+                    if v:
+                        valores[campo] = v
+                if n.get('importe') is not None:
+                    valores['importe'] = float(n['importe'])
+                if extra_json is not None:
+                    valores['datos_extra'] = extra_json
+                if obs_nueva:
+                    valores['observaciones'] = obs_nueva
+                    valores['observaciones_completas'] = True
+                if cambio:
+                    fecha_cambio = ahora
+                    valores['fecha_ultimo_cambio_estado'] = fecha_cambio
+                    valores['ultima_alerta_a_autorizar'] = None
+                    valores['ultima_alerta_anular'] = None
+                    cx.execute(h.insert().values(
+                        nro_nota=nro,
+                        estado_anterior=prev['estado'],
+                        estado_nuevo=estado,
+                        fecha=fecha_cambio,
+                        origen=origen,
+                    ))
+                    cambios_estado += 1
+
+                cx.execute(update(t).where(t.c.nro_nota == nro).values(**valores))
+                actualizadas += 1
+
+        meta_sync = {
+            'fecha': ahora.isoformat(timespec='seconds'),
+            'origen': origen,
+            'archivo': nombre_archivo or '',
+            'procesadas': len(por_nro),
+            'nuevas': nuevas,
+            'actualizadas': actualizadas,
+            'cambios_estado': cambios_estado,
+        }
+        _guardar_sistema(cx, CLAVE_ULTIMA_SYNC, db.a_json(meta_sync))
+
+    logger.info(
+        'Sync Notas de Pedido (%s): %d procesadas (%d nuevas, %d actualizadas, %d cambios de estado)',
+        origen, len(por_nro), nuevas, actualizadas, cambios_estado,
+    )
+    return meta_sync
+
+
+def notas_sin_observaciones(incluir_vacias=False):
+    """Lista las notas de pedido a las que el bot todavía debe copiarles las observaciones."""
+    t = db.notas_de_pedido
+    with db.engine.connect() as cx:
+        q = select(t.c.nro_nota, t.c.ejercicio, t.c.estado, t.c.fecha_nota, t.c.area)
+        if incluir_vacias:
+            q = q.where((t.c.observaciones_completas.is_(False)) | (t.c.observaciones == ''))
+        else:
+            q = q.where(t.c.observaciones_completas.is_(False))
+        filas = cx.execute(q.order_by(t.c.fecha_ultimo_cambio_estado.desc())).mappings().all()
+    return [dict(f) for f in filas]
+
+
+def actualizar_observaciones(items, origen='bot'):
+    """Actualiza el campo `observaciones` de una o varias notas y marca `observaciones_completas=True`."""
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        raise ErrorNotasPedido('Formato inválido para observaciones.')
+
+    ahora = db.ahora_ar()
+    t = db.notas_de_pedido
+    actualizadas = 0
+    no_encontradas = []
+    with db.engine.begin() as cx:
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nro = str(it.get('nro_nota') or '').strip()
+            if not nro:
+                continue
+            obs = str(it.get('observaciones') or '').strip()
+            completa = bool(it.get('observaciones_completas', True))
+            res = cx.execute(
+                update(t).where(t.c.nro_nota == nro).values(
+                    observaciones=obs,
+                    observaciones_completas=completa,
+                    ultima_actualizacion=ahora,
+                )
+            )
+            if res.rowcount:
+                actualizadas += 1
+            else:
+                no_encontradas.append(nro)
+    logger.info('Observaciones actualizadas por %s: %d ok, %d no encontradas',
+                origen, actualizadas, len(no_encontradas))
+    return {'actualizadas': actualizadas, 'no_encontradas': no_encontradas}
+
+
+def obtener_historial_nota(nro_nota):
+    h = db.notas_pedido_historial
+    with db.engine.connect() as cx:
+        filas = cx.execute(
+            select(h).where(h.c.nro_nota == nro_nota).order_by(h.c.fecha.desc(), h.c.id.desc())
+        ).mappings().all()
+    return [{
+        'estado_anterior': f['estado_anterior'],
+        'estado_nuevo': f['estado_nuevo'],
+        'fecha': f['fecha'].strftime('%d/%m/%Y %H:%M') if f['fecha'] else '',
+        'origen': f['origen'] or '',
+    } for f in filas]
+
+
+def _serializar_nota(f, ahora):
+    alerta, dias = tipo_alerta(f['estado_norm'], f['fecha_ultimo_cambio_estado'], ahora)
+    return {
+        'nro_nota': f['nro_nota'],
+        'ejercicio': f['ejercicio'] or '',
+        'estado': f['estado'],
+        'estado_norm': f['estado_norm'],
+        'categoria': clasificar_estado(f['estado_norm']),
+        'fecha_ultimo_cambio_estado': (
+            f['fecha_ultimo_cambio_estado'].strftime('%d/%m/%Y %H:%M')
+            if f['fecha_ultimo_cambio_estado'] else ''
+        ),
+        'fecha_ultimo_cambio_iso': (
+            f['fecha_ultimo_cambio_estado'].isoformat(timespec='seconds')
+            if f['fecha_ultimo_cambio_estado'] else ''
+        ),
+        'dias_habiles': round(dias, 1),
+        'alerta': alerta,
+        'observaciones': f['observaciones'] or '',
+        'observaciones_completas': bool(f['observaciones_completas']),
+        'fecha_nota': f['fecha_nota'] or '',
+        'area': f['area'] or '',
+        'solicitante': f['solicitante'] or '',
+        'descripcion': f['descripcion'] or '',
+        'importe': f['importe'],
+        'expediente': f['expediente'] or '',
+        'ultima_actualizacion': (
+            f['ultima_actualizacion'].strftime('%d/%m/%Y %H:%M')
+            if f['ultima_actualizacion'] else ''
+        ),
+        'ultima_alerta_a_autorizar': (
+            f['ultima_alerta_a_autorizar'].strftime('%d/%m/%Y %H:%M')
+            if f['ultima_alerta_a_autorizar'] else ''
+        ),
+        'ultima_alerta_anular': (
+            f['ultima_alerta_anular'].strftime('%d/%m/%Y %H:%M')
+            if f['ultima_alerta_anular'] else ''
+        ),
+    }
+
+
+def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=None):
+    ahora = ahora or db.ahora_ar()
+    t = db.notas_de_pedido
+    with db.engine.connect() as cx:
+        filas = cx.execute(
+            select(t).order_by(t.c.fecha_ultimo_cambio_estado.asc(), t.c.nro_nota.asc())
+        ).mappings().all()
+
+    todas = [_serializar_nota(f, ahora) for f in filas]
+    resumen = {
+        'total': len(todas),
+        'a_autorizar': sum(1 for n in todas if n['categoria'] == 'a_autorizar'),
+        'alerta_a_autorizar': sum(1 for n in todas if n['alerta'] == 'a_autorizar'),
+        'autorizado': sum(1 for n in todas if n['categoria'] == 'autorizado'),
+        'alerta_anular': sum(1 for n in todas if n['alerta'] == 'anular'),
+        'sin_observaciones': sum(1 for n in todas if not n['observaciones_completas']),
+    }
+    estados_disponibles = sorted({n['estado'] for n in todas if n['estado']})
+
+    filtradas = todas
+    if estado:
+        est_norm = normalizar_estado_np(estado)
+        filtradas = [n for n in filtradas if n['estado_norm'] == est_norm]
+    if alerta == 'a_autorizar':
+        filtradas = [n for n in filtradas if n['alerta'] == 'a_autorizar']
+    elif alerta == 'anular':
+        filtradas = [n for n in filtradas if n['alerta'] == 'anular']
+    elif alerta == 'todas':
+        filtradas = [n for n in filtradas if n['alerta'] is not None]
+    if sin_obs:
+        filtradas = [n for n in filtradas if not n['observaciones_completas']]
+    if busqueda:
+        q = _norm_texto(busqueda)
+        filtradas = [
+            n for n in filtradas
+            if any(q in _norm_texto(n[c]) for c in (
+                'nro_nota', 'estado', 'area', 'solicitante', 'descripcion', 'observaciones', 'expediente'
+            ))
+        ]
+
+    # Ordenar primero las que tienen alerta (anular -> a_autorizar), luego mayor antigüedad.
+    prioridad = {'anular': 0, 'a_autorizar': 1, None: 2}
+    filtradas.sort(key=lambda n: (prioridad[n['alerta']], -n['dias_habiles'], n['nro_nota']))
+
+    return {
+        'notas': filtradas,
+        'resumen': resumen,
+        'estados': estados_disponibles,
+        'ultima_sync': db.de_json(_leer_sistema(CLAVE_ULTIMA_SYNC), None),
+        'destinatarios': obtener_destinatarios(),
+        'smtp': estado_smtp(),
+        'bot_configurado': bool(os.environ.get('BOT_API_KEY', '').strip()),
+    }
+
+
+# ============================================================
+# Configuración de destinatarios y alertas por mail (SMTP)
+# ============================================================
+
+def obtener_destinatarios():
+    raw = _leer_sistema(CLAVE_DESTINATARIOS, '') or ''
+    return [e.strip() for e in re.split(r'[,;\n]+', raw) if e.strip()]
+
+
+def guardar_destinatarios(texto, usuario):
+    lista = []
+    vistos = set()
+    for parte in re.split(r'[,;\n]+', str(texto or '')):
+        email = parte.strip().lower()
+        if not email:
+            continue
+        if not _RE_EMAIL.match(email):
+            raise ErrorNotasPedido(f'Dirección de correo no válida: "{email}".')
+        if email not in vistos:
+            vistos.add(email)
+            lista.append(email)
+    with db.engine.begin() as cx:
+        _guardar_sistema(cx, CLAVE_DESTINATARIOS, ', '.join(lista))
+    logger.info('%s actualizó destinatarios de alertas NP (%d correos)', usuario, len(lista))
+    return lista
+
+
+def estado_smtp():
+    host = os.environ.get('SMTP_HOST', '').strip()
+    user = os.environ.get('SMTP_USER', '').strip()
+    pwd = os.environ.get('SMTP_PASS', '').strip()
+    port = os.environ.get('SMTP_PORT', '587').strip() or '587'
+    remitente = os.environ.get('SMTP_FROM', '').strip() or user
+    return {
+        'configurado': bool(host and user and pwd),
+        'host': host,
+        'puerto': port,
+        'remitente': remitente,
+    }
+
+
+def _enviar_smtp(destinatarios, asunto, cuerpo_texto, cuerpo_html):
+    host = os.environ.get('SMTP_HOST', '').strip()
+    user = os.environ.get('SMTP_USER', '').strip()
+    pwd = os.environ.get('SMTP_PASS', '').strip()
+    port = int(os.environ.get('SMTP_PORT', '587').strip() or '587')
+    remitente = os.environ.get('SMTP_FROM', '').strip() or user
+    usar_tls = os.environ.get('SMTP_TLS', '1').strip() not in ('0', 'false', 'False', 'no')
+
+    if not (host and user and pwd):
+        raise ErrorNotasPedido(
+            'SMTP no configurado en el servidor (definí SMTP_HOST, SMTP_USER y SMTP_PASS en Render).'
+        )
+
+    msg = EmailMessage()
+    msg['Subject'] = asunto
+    msg['From'] = remitente
+    msg['To'] = ', '.join(destinatarios)
+    msg.set_content(cuerpo_texto)
+    msg.add_alternative(cuerpo_html, subtype='html')
+
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=30) as srv:
+            srv.login(user, pwd)
+            srv.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=30) as srv:
+            if usar_tls:
+                srv.starttls()
+            srv.login(user, pwd)
+            srv.send_message(msg)
+
+
+def _armar_correo(tipo, notas, ahora):
+    es_anular = tipo == 'anular'
+    n = len(notas)
+    if es_anular:
+        asunto = f"[Gatekeeper] ANULAR: {n} nota(s) de pedido en 'Autorizado' hace más de 2 días hábiles"
+        intro = (
+            f"Las siguientes {n} nota(s) de pedido llevan más de 2 días hábiles en estado "
+            "'Autorizado' y deben anularse:"
+        )
+        color = '#c62828'
+    else:
+        asunto = f"[Gatekeeper] Alerta: {n} nota(s) de pedido en 'A autorizar' hace más de 1 día hábil"
+        intro = (
+            f"Las siguientes {n} nota(s) de pedido llevan más de 1 día hábil en estado 'A autorizar':"
+        )
+        color = '#b45309'
+
+    lineas_txt = [intro, '']
+    filas_html = []
+    for it in notas:
+        imp = f"${it['importe']:,.2f}" if it['importe'] is not None else '—'
+        obs = it['observaciones'] or '(sin observaciones)'
+        lineas_txt.append(
+            f"- NP {it['nro_nota']} | {it['estado']} | Cambio: {it['fecha_ultimo_cambio_estado']} "
+            f"({it['dias_habiles']} días hábiles) | Área: {it['area'] or '—'} | Importe: {imp} | Obs: {obs}"
+        )
+        filas_html.append(
+            '<tr>'
+            f"<td style='padding:6px 8px;border:1px solid #ddd;font-family:monospace'><b>{html.escape(it['nro_nota'])}</b></td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['estado'])}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['fecha_ultimo_cambio_estado'])}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'><b>{it['dias_habiles']}</b></td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['area'] or '—')}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'>{html.escape(imp)}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(obs)}</td>"
+            '</tr>'
+        )
+
+    cuerpo_html = (
+        '<html><body style="font-family:Arial,sans-serif;color:#222">'
+        f'<h3 style="color:{color}">{html.escape(asunto)}</h3>'
+        f'<p>{html.escape(intro)}</p>'
+        '<table style="border-collapse:collapse;width:100%;font-size:13px">'
+        '<thead><tr style="background:#1a5f7a;color:#fff">'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">N° Nota</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Estado</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Último cambio</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Días hábiles</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Área</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Importe</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Observaciones</th>'
+        '</tr></thead><tbody>'
+        + ''.join(filas_html)
+        + '</tbody></table>'
+        f'<p style="color:#666;font-size:12px;margin-top:16px">Generado por Gatekeeper el {ahora:%d/%m/%Y %H:%M} (hora Argentina).</p>'
+        '</body></html>'
+    )
+    return asunto, '\n'.join(lineas_txt), cuerpo_html
+
+
+def evaluar_alertas(ahora=None, solo_pendientes_hoy=True):
+    """Devuelve las notas que hoy disparan cada tipo de alerta."""
+    ahora = ahora or db.ahora_ar()
+    hoy = ahora.date()
+    t = db.notas_de_pedido
+    with db.engine.connect() as cx:
+        filas = cx.execute(select(t).order_by(t.c.fecha_ultimo_cambio_estado.asc())).mappings().all()
+
+    a_autorizar, anular = [], []
+    for f in filas:
+        alerta, _ = tipo_alerta(f['estado_norm'], f['fecha_ultimo_cambio_estado'], ahora)
+        if alerta == 'a_autorizar':
+            ya_hoy = f['ultima_alerta_a_autorizar'] and f['ultima_alerta_a_autorizar'].date() == hoy
+            if not solo_pendientes_hoy or not ya_hoy:
+                a_autorizar.append(_serializar_nota(f, ahora))
+        elif alerta == 'anular':
+            ya_hoy = f['ultima_alerta_anular'] and f['ultima_alerta_anular'].date() == hoy
+            if not solo_pendientes_hoy or not ya_hoy:
+                anular.append(_serializar_nota(f, ahora))
+    return {'a_autorizar': a_autorizar, 'anular': anular}
+
+
+def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
+    """
+    Evalúa y envía hasta dos correos independientes (solo si hay notas que correspondan):
+    - 'a_autorizar': notas con > 1 día hábil en estado "A autorizar"
+    - 'anular': notas con > 2 días hábiles en estado "Autorizado"
+    Si `forzar=False`, evita reenviar en el mismo día alertas ya enviadas hoy.
+    """
+    ahora = ahora or db.ahora_ar()
+    destinatarios = obtener_destinatarios()
+    pendientes = evaluar_alertas(ahora=ahora, solo_pendientes_hoy=not forzar)
+
+    if not pendientes['a_autorizar'] and not pendientes['anular']:
+        return {
+            'ok': True,
+            'enviados': 0,
+            'a_autorizar': 0,
+            'anular': 0,
+            'mensaje': 'No hay notas pendientes de alerta para enviar en este momento.',
+        }
+
+    if not destinatarios:
+        raise ErrorNotasPedido('No hay destinatarios configurados para las alertas por mail.')
+
+    enviador = _enviador or _enviar_smtp
+    enviados = 0
+    errores = []
+    dest_txt = ', '.join(destinatarios)
+    t = db.notas_de_pedido
+    log_t = db.notas_pedido_alertas_log
+
+    for tipo, lista, col_marca in (
+        ('a_autorizar', pendientes['a_autorizar'], 'ultima_alerta_a_autorizar'),
+        ('anular', pendientes['anular'], 'ultima_alerta_anular'),
+    ):
+        if not lista:
+            continue
+        asunto, txt, html_body = _armar_correo(tipo, lista, ahora)
+        try:
+            enviador(destinatarios, asunto, txt, html_body)
+            nros = [n['nro_nota'] for n in lista]
+            with db.engine.begin() as cx:
+                cx.execute(update(t).where(t.c.nro_nota.in_(nros)).values(**{col_marca: ahora}))
+                cx.execute(log_t.insert().values(
+                    fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                    enviado_ok=True, detalle=asunto, origen=origen,
+                ))
+            enviados += 1
+        except Exception as e:
+            logger.error('Error enviando alerta %s: %s', tipo, e)
+            with db.engine.begin() as cx:
+                cx.execute(log_t.insert().values(
+                    fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                    enviado_ok=False, detalle=str(e)[:500], origen=origen,
+                ))
+            errores.append(f'{tipo}: {e}')
+
+    if errores:
+        raise ErrorNotasPedido('Error al enviar correo: ' + '; '.join(errores))
+
+    return {
+        'ok': True,
+        'enviados': enviados,
+        'a_autorizar': len(pendientes['a_autorizar']),
+        'anular': len(pendientes['anular']),
+        'destinatarios': destinatarios,
+        'mensaje': (
+            f"Se enviaron {enviados} correo(s) de alerta "
+            f"(A autorizar: {len(pendientes['a_autorizar'])}, Anular: {len(pendientes['anular'])})."
+        ),
+    }
+
+
+def historial_alertas(limite=30):
+    log_t = db.notas_pedido_alertas_log
+    with db.engine.connect() as cx:
+        filas = cx.execute(
+            select(log_t).order_by(log_t.c.fecha.desc(), log_t.c.id.desc()).limit(limite)
+        ).mappings().all()
+    return [{
+        'fecha': f['fecha'].strftime('%d/%m/%Y %H:%M') if f['fecha'] else '',
+        'tipo': 'Autorizado (anular)' if f['tipo'] == 'anular' else 'A autorizar (>1 día hábil)',
+        'destinatarios': f['destinatarios'],
+        'cantidad': f['cantidad'],
+        'enviado_ok': bool(f['enviado_ok']),
+        'detalle': f['detalle'] or '',
+        'origen': f['origen'] or '',
+    } for f in filas]
+
+
+# ============================================================
+# Exportación a Excel (en memoria)
+# ============================================================
+
+def generar_excel_notas(notas):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Notas de pedido'
+
+    hf = Font(bold=True, color='FFFFFF', size=11)
+    hfill = PatternFill(start_color='1a5f7a', end_color='1a5f7a', fill_type='solid')
+    warn_fill = PatternFill(start_color='fff9c4', end_color='fff9c4', fill_type='solid')
+    err_fill = PatternFill(start_color='ffcdd2', end_color='ffcdd2', fill_type='solid')
+    brd = Border(
+        left=Side(style='thin'), right=Side(style='thin'),
+        top=Side(style='thin'), bottom=Side(style='thin'),
+    )
+
+    ws.merge_cells('A1:K1')
+    ws['A1'] = f"GATEKEEPER v3.0 — NOTAS DE PEDIDO — {db.ahora_ar().strftime('%d/%m/%Y %H:%M')}"
+    ws['A1'].font = Font(bold=True, size=13)
+    ws['A1'].alignment = Alignment(horizontal='center')
+
+    headers = [
+        'N° Nota', 'Ejercicio', 'Estado', 'Último cambio de estado', 'Días hábiles',
+        'Alerta', 'Fecha nota', 'Área', 'Solicitante', 'Importe', 'Observaciones',
+    ]
+    for col, h in enumerate(headers, 1):
+        c = ws.cell(row=3, column=col, value=h)
+        c.font = hf
+        c.fill = hfill
+        c.alignment = Alignment(horizontal='center', wrap_text=True)
+        c.border = brd
+
+    for row, n in enumerate(notas, 4):
+        alerta_txt = (
+            'ANULAR (>2 días hábiles)' if n['alerta'] == 'anular'
+            else 'A autorizar (>1 día hábil)' if n['alerta'] == 'a_autorizar'
+            else ''
+        )
+        vals = [
+            n['nro_nota'], n['ejercicio'], n['estado'], n['fecha_ultimo_cambio_estado'],
+            n['dias_habiles'], alerta_txt, n['fecha_nota'], n['area'],
+            n['solicitante'], n['importe'], n['observaciones'],
+        ]
+        for col, v in enumerate(vals, 1):
+            c = ws.cell(row=row, column=col, value=v)
+            c.border = brd
+            if col == 10 and v is not None:
+                c.number_format = '"$"#,##0.00'
+            if col == 6:
+                if n['alerta'] == 'anular':
+                    c.fill = err_fill
+                    c.font = Font(bold=True, color='c62828')
+                elif n['alerta'] == 'a_autorizar':
+                    c.fill = warn_fill
+                    c.font = Font(bold=True, color='b45309')
+
+    anchos = [18, 10, 18, 22, 13, 26, 14, 26, 22, 16, 48]
+    for i, w in enumerate(anchos, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = 'A4'
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf

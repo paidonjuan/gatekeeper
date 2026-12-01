@@ -202,6 +202,54 @@ suaf_filas = Table(
     Column('fecha_conformacion', Text),
 )
 
+# Notas de pedido sincronizadas desde SUAF (vía bot local o carga manual).
+notas_de_pedido = Table(
+    'notas_de_pedido', metadata,
+    Column('nro_nota', String(60), primary_key=True),
+    Column('ejercicio', String(10)),
+    Column('estado', Text, nullable=False),
+    Column('estado_norm', String(60), nullable=False, index=True),
+    Column('fecha_ultimo_cambio_estado', DateTime, nullable=False, default=ahora_ar, index=True),
+    Column('observaciones', Text, nullable=False, default=''),
+    Column('observaciones_completas', Boolean, nullable=False, default=False, index=True),
+    Column('fecha_nota', Text),
+    Column('area', Text),
+    Column('solicitante', Text),
+    Column('descripcion', Text),
+    Column('importe', Float),
+    Column('expediente', Text),
+    Column('datos_extra', Text),
+    Column('primera_vez_vista', DateTime, nullable=False, default=ahora_ar),
+    Column('ultima_actualizacion', DateTime, nullable=False, default=ahora_ar),
+    Column('ultima_alerta_a_autorizar', DateTime),
+    Column('ultima_alerta_anular', DateTime),
+)
+
+# Historial de cambios de estado de cada nota de pedido.
+notas_pedido_historial = Table(
+    'notas_pedido_historial', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('nro_nota', String(60), ForeignKey('notas_de_pedido.nro_nota', ondelete='CASCADE'),
+           nullable=False, index=True),
+    Column('estado_anterior', Text),
+    Column('estado_nuevo', Text, nullable=False),
+    Column('fecha', DateTime, nullable=False, default=ahora_ar, index=True),
+    Column('origen', Text),
+)
+
+# Registro de correos de alerta enviados para Notas de pedido.
+notas_pedido_alertas_log = Table(
+    'notas_pedido_alertas_log', metadata,
+    Column('id', Integer, primary_key=True),
+    Column('fecha', DateTime, nullable=False, default=ahora_ar, index=True),
+    Column('tipo', String(30), nullable=False),
+    Column('destinatarios', Text, nullable=False),
+    Column('cantidad', Integer, nullable=False, default=0),
+    Column('enviado_ok', Boolean, nullable=False, default=False),
+    Column('detalle', Text),
+    Column('origen', Text),
+)
+
 
 def crear_tablas():
     """Crea las tablas que falten (no toca las que ya existen)."""
