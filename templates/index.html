@@ -256,11 +256,18 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .np-textarea { width:100%; min-height:84px; background:rgba(255,255,255,0.05); color:var(--text-1); border:1px solid var(--glass-border); border-radius:10px; padding:10px 12px; font-family:var(--mono); font-size:0.85em; resize:vertical; }
 .np-chip { background:rgba(255,255,255,0.04); color:var(--text-2); border:1px solid var(--glass-border); border-radius:20px; padding:6px 12px; font-size:0.8em; cursor:pointer; font-family:var(--font); }
 .np-chip.active { background:linear-gradient(135deg,var(--np-1),var(--np-2)); color:#05060b; font-weight:600; border-color:transparent; }
-.np-obs { max-width:260px; white-space:pre-wrap; word-break:break-word; font-size:0.82em; color:var(--text-2); }
+.np-obs { max-width:210px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.82em; color:var(--text-2); }
+.np-row { cursor:pointer; }
+.np-row:hover td { background:rgba(167,139,250,0.08) !important; }
+.np-det-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin-bottom:14px; }
+.np-det-item { background:rgba(255,255,255,0.03); border:1px solid var(--glass-border); border-radius:10px; padding:9px 12px; }
+.np-det-lbl { font-size:0.72em; text-transform:uppercase; letter-spacing:0.4px; color:var(--text-3); margin-bottom:3px; }
+.np-det-val { font-size:0.9em; color:var(--text-1); font-weight:500; word-break:break-word; }
+.np-det-obs { background:rgba(0,0,0,0.3); border:1px solid var(--glass-border); border-radius:10px; padding:12px 14px; font-size:0.88em; line-height:1.5; color:var(--text-1); white-space:pre-wrap; word-break:break-word; max-height:220px; overflow-y:auto; }
 .np-code { background:rgba(0,0,0,0.35); border:1px solid var(--glass-border); border-radius:10px; padding:12px 14px; font-family:var(--mono); font-size:0.78em; color:var(--text-2); overflow-x:auto; white-space:pre; line-height:1.5; }
 .np-modal-bg { display:none; position:fixed; inset:0; z-index:50; background:rgba(0,0,0,0.7); backdrop-filter:blur(4px); align-items:center; justify-content:center; padding:16px; }
 .np-modal-bg.open { display:flex; }
-.np-modal { background:#0c0e18; border:1px solid var(--glass-border-hover); border-radius:var(--r); max-width:560px; width:100%; padding:22px; max-height:85vh; overflow-y:auto; }
+.np-modal { background:#0c0e18; border:1px solid var(--glass-border-hover); border-radius:var(--r); max-width:620px; width:100%; padding:22px; max-height:85vh; overflow-y:auto; }
 
 footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em; margin-top:36px; border-top:1px solid var(--glass-border); }
 
@@ -1342,18 +1349,18 @@ function filtrarNpLocal() {
                     : '<span class="badge warn" style="font-size:0.72em;">Pendiente bot</span>');
             const expte = n.expediente || n.area || '—';
             const abiertaTag = n.abierta === 'SI' ? ' <span class="badge ok" style="font-size:0.7em;">Abierta</span>' : '';
-            return `<tr>
+            return `<tr class="np-row" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalDetalleNp(this.dataset.nro)">
                 <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}${n.fecha_nota ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.fecha_nota) + '</span>' : ''}</td>
                 <td style="white-space:nowrap">${_esc(n.estado)}${abiertaTag}</td>
                 <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
                 <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
                 <td style="white-space:nowrap">${badgeAlerta}</td>
-                <td style="font-family:var(--mono);font-size:0.82em">${_esc(expte)}</td>
+                <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(expte)}</td>
                 <td style="font-family:var(--mono);white-space:nowrap">${_money(n.importe)}</td>
-                <td class="np-obs">${obsTxt}</td>
+                <td><div class="np-obs" title="${_esc(n.observaciones || '')}">${obsTxt}</div></td>
                 <td style="white-space:nowrap">
-                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalObs(this.dataset.nro)">✏️</button>
-                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalHistNp(this.dataset.nro)">🕒</button>
+                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" title="Editar observaciones" data-nro="${_esc(n.nro_nota)}" onclick="event.stopPropagation();abrirModalObs(this.dataset.nro)">✏️</button>
+                    <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" title="Historial de estados" data-nro="${_esc(n.nro_nota)}" onclick="event.stopPropagation();abrirModalHistNp(this.dataset.nro)">🕒</button>
                 </td>
             </tr>`;
         }).join('') +
@@ -1370,12 +1377,12 @@ function renderNpAlertasPreview() {
         return `<div class="suaf-card">
             <div class="suaf-title"><span class="badge ${cls}">${lista.length}</span> ${titulo}</div>
             <table class="dtable"><thead><tr><th>N° Nota</th><th>Último cambio</th><th>Días hábiles</th><th>Expediente</th><th>Observaciones</th></tr></thead><tbody>` +
-            lista.map(n => `<tr>
-                <td style="font-family:var(--mono)">${_esc(n.nro_nota)}</td>
-                <td style="font-family:var(--mono)">${_esc(n.fecha_ultimo_cambio_estado)}</td>
+            lista.map(n => `<tr class="np-row" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalDetalleNp(this.dataset.nro)">
+                <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.nro_nota)}</td>
+                <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
                 <td style="font-family:var(--mono)">${n.dias_habiles}</td>
-                <td style="font-family:var(--mono)">${_esc(n.expediente || n.area || '—')}</td>
-                <td class="np-obs">${_esc(n.observaciones || '—')}</td>
+                <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.expediente || n.area || '—')}</td>
+                <td><div class="np-obs" title="${_esc(n.observaciones || '')}">${_esc(n.observaciones || '—')}</div></td>
             </tr>`).join('') + `</tbody></table></div>`;
     };
     el.innerHTML =
@@ -1491,6 +1498,46 @@ async function cargarNpAlertasHistorial() {
     }
 }
 
+function abrirModalDetalleNp(nro) {
+    const n = (npDatos && npDatos.notas || []).find(x => x.nro_nota === nro);
+    if (!n) return;
+    const alertaHtml = n.alerta === 'anular'
+        ? '<span class="badge fail">🚫 Anular (&gt;2 días hábiles)</span>'
+        : n.alerta === 'a_autorizar'
+        ? '<span class="badge warn">⚠️ P/Autorizar (&gt;1 día hábil)</span>'
+        : '<span class="badge ok">Sin alerta</span>';
+    const obsHtml = n.observaciones
+        ? _esc(n.observaciones)
+        : (n.observaciones_completas
+            ? '<span style="color:var(--text-3)">Sin observaciones cargadas en SUAF.</span>'
+            : '<span style="color:var(--warn)">Pendiente de lectura por el bot.</span>');
+    document.getElementById('npModalTitulo').textContent = `Nota de pedido ${n.nro_nota}`;
+    document.getElementById('npModalCuerpo').innerHTML = `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
+            <span class="badge" style="background:rgba(167,139,250,0.16);color:var(--np-1);">${_esc(n.estado)}</span>
+            ${alertaHtml}
+            ${n.abierta ? `<span class="badge" style="background:rgba(255,255,255,0.06);color:var(--text-2);">Abierta: ${_esc(n.abierta)}</span>` : ''}
+        </div>
+        <div class="np-det-grid">
+            <div class="np-det-item"><div class="np-det-lbl">Fecha de generación</div><div class="np-det-val" style="font-family:var(--mono)">${_esc(n.fecha_nota || '—')}</div></div>
+            <div class="np-det-item"><div class="np-det-lbl">Importe estimado</div><div class="np-det-val" style="font-family:var(--mono)">${_money(n.importe)}</div></div>
+            <div class="np-det-item"><div class="np-det-lbl">N° Expediente</div><div class="np-det-val" style="font-family:var(--mono)">${_esc(n.expediente || '—')}</div></div>
+            <div class="np-det-item"><div class="np-det-lbl">Último cambio de estado</div><div class="np-det-val" style="font-family:var(--mono)">${_esc(n.fecha_ultimo_cambio_estado || '—')} (${n.dias_habiles} días háb.)</div></div>
+            ${n.area ? `<div class="np-det-item"><div class="np-det-lbl">Área</div><div class="np-det-val">${_esc(n.area)}</div></div>` : ''}
+            ${n.solicitante ? `<div class="np-det-item"><div class="np-det-lbl">Solicitante</div><div class="np-det-val">${_esc(n.solicitante)}</div></div>` : ''}
+        </div>
+        <div class="np-det-lbl" style="margin-bottom:6px;">Observaciones</div>
+        <div class="np-det-obs">${obsHtml}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;">
+                <button class="tope-btn" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalObs(this.dataset.nro)">✏️ Editar</button>
+                <button class="tope-btn" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalHistNp(this.dataset.nro)">🕒 Historial</button>
+            </div>
+            <button class="btn btn-primary" style="padding:8px 20px;font-size:0.86em;" onclick="cerrarNpModal()">Cerrar</button>
+        </div>`;
+    document.getElementById('npModal').classList.add('open');
+}
+
 function abrirModalObs(nro) {
     const nota = (npDatos && npDatos.notas || []).find(n => n.nro_nota === nro);
     if (!nota) return;
@@ -1549,6 +1596,10 @@ async function abrirModalHistNp(nro) {
 function cerrarNpModal() {
     document.getElementById('npModal').classList.remove('open');
 }
+
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') cerrarNpModal();
+});
 </script>
 </body>
 </html>
