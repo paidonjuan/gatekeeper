@@ -479,7 +479,9 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
     if not por_nro:
         raise ErrorNotasPedido('No hay notas de pedido válidas para sincronizar.')
 
-    nuevas = actualizadas = cambios_estado = 0
+    nuevas = actualizadas = sin_cambios = cambios_estado = 0
+    lote_inserts = []
+    lote_hist = []
     with db.engine.begin() as cx:
         existentes = {
             row['nro_nota']: dict(row)
@@ -491,52 +493,52 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
             obs_nueva = str(n.get('observaciones') or '').strip()
             fecha_est_reporte = parsear_fecha_hora(n.get('fecha_estado'))
             extra_json = db.a_json(n['datos_extra']) if n.get('datos_extra') else None
+            importe_nuevo = float(n['importe']) if n.get('importe') is not None else None
             prev = existentes.get(nro)
 
             if prev is None:
                 fecha_cambio = fecha_est_reporte or ahora
-                cx.execute(t.insert().values(
-                    nro_nota=nro,
-                    ejercicio=str(n.get('ejercicio') or ''),
-                    estado=estado,
-                    estado_norm=estado_norm,
-                    fecha_ultimo_cambio_estado=fecha_cambio,
-                    observaciones=obs_nueva,
-                    observaciones_completas=bool(obs_nueva),
-                    fecha_nota=str(n.get('fecha_nota') or ''),
-                    area=str(n.get('area') or ''),
-                    solicitante=str(n.get('solicitante') or ''),
-                    descripcion=str(n.get('descripcion') or ''),
-                    importe=float(n['importe']) if n.get('importe') is not None else None,
-                    expediente=str(n.get('expediente') or ''),
-                    datos_extra=extra_json,
-                    primera_vez_vista=ahora,
-                    ultima_actualizacion=ahora,
-                ))
-                cx.execute(h.insert().values(
-                    nro_nota=nro,
-                    estado_anterior=None,
-                    estado_nuevo=estado,
-                    fecha=fecha_cambio,
-                    origen=origen,
-                ))
+                lote_inserts.append({
+                    'nro_nota': nro,
+                    'ejercicio': str(n.get('ejercicio') or ''),
+                    'estado': estado,
+                    'estado_norm': estado_norm,
+                    'fecha_ultimo_cambio_estado': fecha_cambio,
+                    'observaciones': obs_nueva,
+                    'observaciones_completas': bool(obs_nueva),
+                    'fecha_nota': str(n.get('fecha_nota') or ''),
+                    'area': str(n.get('area') or ''),
+                    'solicitante': str(n.get('solicitante') or ''),
+                    'descripcion': str(n.get('descripcion') or ''),
+                    'importe': importe_nuevo,
+                    'expediente': str(n.get('expediente') or ''),
+                    'datos_extra': extra_json,
+                    'primera_vez_vista': ahora,
+                    'ultima_actualizacion': ahora,
+                })
+                lote_hist.append({
+                    'nro_nota': nro,
+                    'estado_anterior': None,
+                    'estado_nuevo': estado,
+                    'fecha': fecha_cambio,
+                    'origen': origen,
+                })
                 nuevas += 1
             else:
                 cambio = prev['estado_norm'] != estado_norm
-                valores = {
-                    'estado': estado,
-                    'estado_norm': estado_norm,
-                    'ultima_actualizacion': ahora,
-                }
+                valores = {}
+                if prev['estado'] != estado or cambio:
+                    valores['estado'] = estado
+                    valores['estado_norm'] = estado_norm
                 for campo in ('ejercicio', 'fecha_nota', 'area', 'solicitante', 'descripcion', 'expediente'):
                     v = str(n.get(campo) or '').strip()
-                    if v:
+                    if v and (prev.get(campo) or '') != v:
                         valores[campo] = v
-                if n.get('importe') is not None:
-                    valores['importe'] = float(n['importe'])
-                if extra_json is not None:
+                if importe_nuevo is not None and prev.get('importe') != importe_nuevo:
+                    valores['importe'] = importe_nuevo
+                if extra_json is not None and prev.get('datos_extra') != extra_json:
                     valores['datos_extra'] = extra_json
-                if obs_nueva:
+                if obs_nueva and ((prev.get('observaciones') or '') != obs_nueva or not prev.get('observaciones_completas')):
                     valores['observaciones'] = obs_nueva
                     valores['observaciones_completas'] = True
                 if cambio:
@@ -544,17 +546,28 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     valores['fecha_ultimo_cambio_estado'] = fecha_cambio
                     valores['ultima_alerta_a_autorizar'] = None
                     valores['ultima_alerta_anular'] = None
-                    cx.execute(h.insert().values(
-                        nro_nota=nro,
-                        estado_anterior=prev['estado'],
-                        estado_nuevo=estado,
-                        fecha=fecha_cambio,
-                        origen=origen,
-                    ))
+                    lote_hist.append({
+                        'nro_nota': nro,
+                        'estado_anterior': prev['estado'],
+                        'estado_nuevo': estado,
+                        'fecha': fecha_cambio,
+                        'origen': origen,
+                    })
                     cambios_estado += 1
 
-                cx.execute(update(t).where(t.c.nro_nota == nro).values(**valores))
-                actualizadas += 1
+                if valores:
+                    valores['ultima_actualizacion'] = ahora
+                    cx.execute(update(t).where(t.c.nro_nota == nro).values(**valores))
+                    actualizadas += 1
+                else:
+                    sin_cambios += 1
+
+        if lote_inserts:
+            for i in range(0, len(lote_inserts), 500):
+                cx.execute(t.insert(), lote_inserts[i:i + 500])
+        if lote_hist:
+            for i in range(0, len(lote_hist), 500):
+                cx.execute(h.insert(), lote_hist[i:i + 500])
 
         meta_sync = {
             'fecha': ahora.isoformat(timespec='seconds'),
@@ -563,13 +576,14 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
             'procesadas': len(por_nro),
             'nuevas': nuevas,
             'actualizadas': actualizadas,
+            'sin_cambios': sin_cambios,
             'cambios_estado': cambios_estado,
         }
         _guardar_sistema(cx, CLAVE_ULTIMA_SYNC, db.a_json(meta_sync))
 
     logger.info(
-        'Sync Notas de Pedido (%s): %d procesadas (%d nuevas, %d actualizadas, %d cambios de estado)',
-        origen, len(por_nro), nuevas, actualizadas, cambios_estado,
+        'Sync Notas de Pedido (%s): %d procesadas (%d nuevas, %d actualizadas, %d sin cambios, %d cambios de estado)',
+        origen, len(por_nro), nuevas, actualizadas, sin_cambios, cambios_estado,
     )
     return meta_sync
 
