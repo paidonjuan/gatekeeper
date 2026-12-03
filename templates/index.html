@@ -8,6 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;0,9..40,800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 :root {
+    color-scheme: dark;
     --bg: #05060b;
     --surface: rgba(12, 14, 24, 0.9);
     --surface-2: rgba(18, 22, 38, 0.8);
@@ -43,7 +44,12 @@
     --error-bg: rgba(251,113,133,0.08);
     --warn-bg: rgba(251,191,36,0.08);
 }
-* { margin:0; padding:0; box-sizing:border-box; }
+* { margin:0; padding:0; box-sizing:border-box; scrollbar-width:thin; scrollbar-color:rgba(131,147,167,0.35) transparent; }
+*::-webkit-scrollbar { width:8px; height:8px; }
+*::-webkit-scrollbar-track { background:rgba(255,255,255,0.02); border-radius:8px; }
+*::-webkit-scrollbar-thumb { background:rgba(131,147,167,0.28); border-radius:8px; border:2px solid transparent; background-clip:content-box; }
+*::-webkit-scrollbar-thumb:hover { background:rgba(167,139,250,0.55); background-clip:content-box; }
+*::-webkit-scrollbar-corner { background:transparent; }
 body { font-family:var(--font); background:var(--bg); color:var(--text-1); min-height:100vh; overflow-x:clip; }
 
 .bg-noise { position:fixed; inset:0; z-index:-3; background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E"); }
@@ -52,7 +58,8 @@ body { font-family:var(--font); background:var(--bg); color:var(--text-1); min-h
 .bg-orb.orb1 { width:500px; height:500px; top:-10%; left:-5%; background:var(--accent-1); opacity:0.04; }
 .bg-orb.orb2 { width:400px; height:400px; bottom:-5%; right:-5%; background:var(--accent-2); opacity:0.035; }
 
-.container { max-width:1100px; margin:0 auto; padding:24px; position:relative; }
+.container { max-width:1100px; margin:0 auto; padding:24px; position:relative; transition:max-width 0.3s ease; }
+.container.wide-mode { max-width:1460px; }
 
 header { text-align:center; padding:36px 20px 10px; }
 .logo-row { display:flex; align-items:center; justify-content:center; gap:16px; margin-bottom:10px; }
@@ -257,11 +264,12 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .np-chip { background:rgba(255,255,255,0.04); color:var(--text-2); border:1px solid var(--glass-border); border-radius:20px; padding:5px 10px; font-size:0.78em; cursor:pointer; font-family:var(--font); white-space:nowrap; }
 .np-chip.active { background:linear-gradient(135deg,var(--np-1),var(--np-2)); color:#05060b; font-weight:600; border-color:transparent; }
 .np-panel-scroll { display:flex; flex-direction:column; height:calc(100vh - 24px); min-height:440px; }
-.np-table-wrap { flex:1; min-height:0; overflow:auto; border:1px solid var(--glass-border); border-radius:var(--r-sm); }
-.np-table { border:none; border-radius:0; overflow:visible; }
-.np-table th, .np-table td { padding:9px 10px; font-size:0.84em; }
+.np-table-wrap { flex:1; min-height:0; overflow-y:auto; overflow-x:auto; border:1px solid var(--glass-border); border-radius:var(--r-sm); background:rgba(6,8,15,0.65); }
+.np-table { border:none; border-radius:0; overflow:visible; width:100%; }
+.np-table th, .np-table td { padding:8px 9px; font-size:0.82em; }
 .np-table thead th { position:sticky; top:0; z-index:3; background:#0e1120; border-bottom:1px solid var(--glass-border-hover); white-space:nowrap; }
-.np-obs { max-width:175px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.82em; color:var(--text-2); }
+.np-obs { max-width:240px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.84em; color:var(--text-2); }
+#screenNotasPedido .glass { padding:20px; }
 .np-row { cursor:pointer; }
 .np-row:hover td { background:rgba(167,139,250,0.08) !important; }
 .np-det-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin-bottom:14px; }
@@ -667,6 +675,8 @@ function goHome() {
 function showScreen(id) {
     document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
     document.getElementById(id).classList.add('active');
+    const cont = document.querySelector('.container');
+    if (cont) cont.classList.toggle('wide-mode', id === 'screenNotasPedido');
 }
 
 // ===================== TABS =====================
