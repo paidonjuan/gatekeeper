@@ -266,9 +266,33 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .np-panel-scroll { display:flex; flex-direction:column; height:calc(100vh - 24px); min-height:440px; }
 .np-table-wrap { flex:1; min-height:0; overflow-y:auto; overflow-x:auto; border:1px solid var(--glass-border); border-radius:var(--r-sm); background:rgba(6,8,15,0.65); }
 .np-table { border:none; border-radius:0; overflow:visible; width:100%; }
-.np-table th, .np-table td { padding:8px 9px; font-size:0.82em; }
-.np-table thead th { position:sticky; top:0; z-index:3; background:#0e1120; border-bottom:1px solid var(--glass-border-hover); white-space:nowrap; }
-.np-obs { max-width:240px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.84em; color:var(--text-2); }
+.np-table th, .np-table td { padding:8px 8px; font-size:0.82em; }
+.np-table thead th { position:sticky; top:0; z-index:3; background:#0e1120; border-bottom:1px solid var(--glass-border-hover); white-space:nowrap; user-select:none; }
+.np-th-inner { display:inline-flex; align-items:center; gap:4px; }
+.np-th-sort { cursor:pointer; display:inline-flex; align-items:center; gap:3px; padding:2px 3px; border-radius:5px; transition:background 0.15s, color 0.15s; }
+.np-th-sort:hover { background:rgba(255,255,255,0.06); color:var(--text-1); }
+.np-th-sort.active { color:var(--np-1); }
+.np-sort-ico { font-size:0.85em; opacity:0.45; }
+.np-th-sort.active .np-sort-ico { opacity:1; }
+.np-th-fbtn { background:rgba(255,255,255,0.04); border:1px solid transparent; color:var(--text-2); border-radius:5px; padding:1px 5px; font-size:0.82em; cursor:pointer; line-height:1.2; transition:all 0.15s; }
+.np-th-fbtn:hover { background:rgba(255,255,255,0.1); color:var(--text-1); }
+.np-th-fbtn.active { background:rgba(167,139,250,0.22); border-color:rgba(167,139,250,0.6); color:var(--np-1); font-weight:700; }
+.np-pop { display:none; position:fixed; z-index:60; width:275px; background:#0e1120; border:1px solid rgba(167,139,250,0.35); border-radius:12px; box-shadow:0 14px 40px rgba(0,0,0,0.65); padding:10px; }
+.np-pop.open { display:block; }
+.np-pop-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:0.82em; font-weight:600; color:var(--text-1); }
+.np-pop-search { width:100%; background:rgba(255,255,255,0.06); color:var(--text-1); border:1px solid var(--glass-border); border-radius:8px; padding:6px 9px; font-size:0.82em; font-family:var(--font); margin-bottom:8px; outline:none; }
+.np-pop-search:focus { border-color:var(--np-1); }
+.np-pop-actions { display:flex; gap:6px; margin-bottom:7px; flex-wrap:wrap; }
+.np-pop-link { background:rgba(255,255,255,0.05); border:1px solid var(--glass-border); color:var(--text-2); border-radius:6px; padding:3px 7px; font-size:0.74em; cursor:pointer; font-family:var(--font); }
+.np-pop-link:hover { color:var(--text-1); border-color:var(--glass-border-hover); }
+.np-pop-list { max-height:220px; overflow-y:auto; border:1px solid var(--glass-border); border-radius:8px; padding:4px; background:rgba(0,0,0,0.25); }
+.np-pop-item { display:flex; align-items:center; gap:7px; padding:5px 6px; border-radius:6px; cursor:pointer; font-size:0.8em; color:var(--text-1); }
+.np-pop-item:hover { background:rgba(167,139,250,0.12); }
+.np-pop-item input { accent-color:var(--np-1); cursor:pointer; flex-shrink:0; }
+.np-pop-lbl { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.np-pop-cnt { color:var(--text-3); font-family:var(--mono); font-size:0.85em; flex-shrink:0; }
+.np-pop-foot { display:flex; justify-content:flex-end; gap:6px; margin-top:8px; }
+.np-obs { max-width:230px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.84em; color:var(--text-2); }
 #screenNotasPedido .glass { padding:20px; }
 .np-row { cursor:pointer; }
 .np-row:hover td { background:rgba(167,139,250,0.08) !important; }
@@ -528,6 +552,8 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                         <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 AUTORIZADO (&gt;2 días — Anular)</button>
                         <button class="np-chip" data-filtro="sin_obs" onclick="setNpFiltro('sin_obs', this)">📝 Sin observaciones</button>
                         <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, expediente, estado u observaciones..." oninput="filtrarNpLocal()">
+                        <span id="npCountBadge" style="font-size:0.78em;color:var(--text-3);font-family:var(--mono);white-space:nowrap;"></span>
+                        <button class="np-chip" id="btnLimpiarFiltrosCol" style="display:none;border-color:rgba(251,113,133,0.45);color:var(--error);" onclick="limpiarFiltrosColumnas()">✕ Limpiar filtros</button>
                         <a class="btn btn-excel" href="/api/notas-pedido/exportar" style="padding:7px 12px;font-size:0.8em;">⬇️ Excel</a>
                         <button class="tope-btn" style="padding:6px 10px;font-size:0.8em;" onclick="cargarNotasPedido()">🔄 Actualizar</button>
                     </div>
@@ -606,6 +632,9 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
             <div id="npModalCuerpo"></div>
         </div>
     </div>
+
+    <!-- POPOVER FILTRO DE COLUMNA NP -->
+    <div class="np-pop" id="npColPop" onclick="event.stopPropagation()"></div>
 
     <footer>Sistema Gatekeeper v3.0 · Ministerio de Servicios Publicos · Provincia de Cordoba</footer>
 </div>
@@ -1239,6 +1268,268 @@ async function cargarHistorial() {
 // ===================== NOTAS DE PEDIDO =====================
 let npDatos = null;
 let npFiltro = 'todas';
+let npSort = { col: null, dir: 'asc' };
+let npColFiltros = {};        // { colKey: Set<string> }
+let npPopCol = null;          // columna abierta en el popover
+let npPopDraft = null;        // Set temporal mientras el usuario tilda/destilda
+let npPopAllVals = [];        // [{ val, count }] ordenados para la columna abierta
+
+const NP_COLS = [
+    { key: 'nro_nota',      label: 'N° Nota',       align: 'left' },
+    { key: 'fecha_nota',    label: 'Fecha',         align: 'left' },
+    { key: 'estado',        label: 'Estado',        align: 'left' },
+    { key: 'expediente',    label: 'N° Expediente', align: 'left' },
+    { key: 'importe',       label: 'Importe',       align: 'left' },
+    { key: 'observaciones', label: 'Observaciones', align: 'left' },
+    { key: 'ultimo_cambio', label: 'Último cambio', align: 'left' },
+    { key: 'dias_habiles',  label: 'Días háb.',     align: 'right' },
+    { key: 'alerta',        label: 'Alerta',        align: 'left' },
+];
+
+function _soloFecha(txt) {
+    const m = String(txt || '').match(/(\d{2}\/\d{2}\/\d{4})/);
+    return m ? m[1] : String(txt || '').trim();
+}
+
+function _fechaNum(ddmmyyyy) {
+    const m = String(ddmmyyyy || '').match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (!m) return null;
+    return Number(m[3] + m[2] + m[1]);
+}
+
+function _npValorFiltro(n, col) {
+    switch (col) {
+        case 'nro_nota':      return n.nro_nota || '(Vacío)';
+        case 'fecha_nota':    return n.fecha_nota || '(Vacío)';
+        case 'estado':        return n.estado || '(Vacío)';
+        case 'expediente':    return n.expediente || n.area || '(Vacío)';
+        case 'importe':       return n.importe == null ? '(Vacío)' : _money(n.importe);
+        case 'observaciones':
+            if (n.observaciones) return n.observaciones;
+            return n.observaciones_completas ? '(Sin observaciones en SUAF)' : '(Pendiente bot)';
+        case 'ultimo_cambio': return _soloFecha(n.fecha_ultimo_cambio_estado) || '(Vacío)';
+        case 'dias_habiles':  return String(n.dias_habiles ?? 0);
+        case 'alerta':
+            return n.alerta === 'anular' ? 'Anular (>2d)'
+                 : n.alerta === 'a_autorizar' ? 'P/Autorizar (>1d)'
+                 : 'Sin alerta';
+        default: return '';
+    }
+}
+
+function _npValorOrden(n, col) {
+    switch (col) {
+        case 'nro_nota':      return n.nro_nota || '';
+        case 'fecha_nota':    return _fechaNum(n.fecha_nota);
+        case 'estado':        return n.estado || '';
+        case 'expediente':    return n.expediente || n.area || '';
+        case 'importe':       return n.importe == null ? null : Number(n.importe);
+        case 'observaciones': return n.observaciones || '';
+        case 'ultimo_cambio': return _fechaNum(_soloFecha(n.fecha_ultimo_cambio_estado));
+        case 'dias_habiles':  return Number(n.dias_habiles ?? 0);
+        case 'alerta':        return n.alerta === 'anular' ? 2 : n.alerta === 'a_autorizar' ? 1 : 0;
+        default: return '';
+    }
+}
+
+function _cmpNp(a, b, col, dir) {
+    const va = _npValorOrden(a, col);
+    const vb = _npValorOrden(b, col);
+    const vacioA = va === null || va === undefined || va === '';
+    const vacioB = vb === null || vb === undefined || vb === '';
+    if (vacioA && vacioB) return 0;
+    if (vacioA) return 1;   // vacíos siempre al final
+    if (vacioB) return -1;
+    let d = 0;
+    if (typeof va === 'number' && typeof vb === 'number') {
+        d = va - vb;
+    } else {
+        d = String(va).localeCompare(String(vb), 'es', { numeric: true, sensitivity: 'base' });
+    }
+    return dir === 'desc' ? -d : d;
+}
+
+function _cmpValUnico(a, b, col) {
+    const va = a.val, vb = b.val;
+    if (va === '(Vacío)' && vb !== '(Vacío)') return 1;
+    if (vb === '(Vacío)' && va !== '(Vacío)') return -1;
+    if (col === 'fecha_nota' || col === 'ultimo_cambio') {
+        const na = _fechaNum(va), nb = _fechaNum(vb);
+        if (na != null && nb != null) return nb - na; // fechas más recientes primero en el selector
+    }
+    if (col === 'dias_habiles') return Number(va) - Number(vb);
+    if (col === 'importe') {
+        const p = s => Number(String(s).replace(/[^\d,-]/g, '').replace(',', '.'));
+        const na = p(va), nb = p(vb);
+        if (!isNaN(na) && !isNaN(nb)) return na - nb;
+    }
+    return String(va).localeCompare(String(vb), 'es', { numeric: true, sensitivity: 'base' });
+}
+
+function toggleNpSort(col) {
+    if (npSort.col === col) {
+        npSort.dir = npSort.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+        npSort = { col, dir: 'asc' };
+    }
+    cerrarNpPopover();
+    filtrarNpLocal();
+}
+
+function limpiarFiltrosColumnas() {
+    npColFiltros = {};
+    cerrarNpPopover();
+    filtrarNpLocal();
+}
+
+function _notasBaseFiltradas(excluirCol) {
+    const q = (document.getElementById('npBuscar').value || '').trim().toLowerCase();
+    let lista = (npDatos && npDatos.notas) ? npDatos.notas.slice() : [];
+    if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
+    else if (npFiltro === 'anular') lista = lista.filter(n => n.alerta === 'anular');
+    else if (npFiltro === 'sin_obs') lista = lista.filter(n => !n.observaciones_completas);
+    if (q) {
+        lista = lista.filter(n =>
+            [n.nro_nota, n.fecha_nota, n.estado, n.area, n.solicitante, n.descripcion, n.observaciones, n.expediente, _soloFecha(n.fecha_ultimo_cambio_estado)]
+                .some(v => String(v || '').toLowerCase().includes(q))
+        );
+    }
+    for (const [col, permitidos] of Object.entries(npColFiltros)) {
+        if (col === excluirCol || !permitidos) continue;
+        lista = lista.filter(n => permitidos.has(_npValorFiltro(n, col)));
+    }
+    return lista;
+}
+
+function abrirNpFiltroCol(col, btn, ev) {
+    if (ev) ev.stopPropagation();
+    if (npPopCol === col) {
+        cerrarNpPopover();
+        return;
+    }
+    npPopCol = col;
+    const base = _notasBaseFiltradas(col);
+    const conteo = new Map();
+    for (const n of base) {
+        const v = _npValorFiltro(n, col);
+        conteo.set(v, (conteo.get(v) || 0) + 1);
+    }
+    const activo = npColFiltros[col];
+    if (activo) {
+        for (const v of activo) {
+            if (!conteo.has(v)) conteo.set(v, 0);
+        }
+    }
+    npPopAllVals = Array.from(conteo.entries()).map(([val, count]) => ({ val, count }));
+    npPopAllVals.sort((a, b) => _cmpValUnico(a, b, col));
+    npPopDraft = activo ? new Set(activo) : new Set(npPopAllVals.map(x => x.val));
+
+    const metaCol = NP_COLS.find(c => c.key === col) || { label: col };
+    const pop = document.getElementById('npColPop');
+    pop.innerHTML = `
+        <div class="np-pop-head">
+            <span>Filtrar: ${_esc(metaCol.label)}</span>
+            <button class="c30-mini" onclick="cerrarNpPopover()">✕</button>
+        </div>
+        <input class="np-pop-search" id="npPopSearch" placeholder="Buscar valor..." oninput="renderNpPopOpciones()">
+        <div class="np-pop-actions">
+            <button class="np-pop-link" onclick="npPopSeleccionarVisibles(true)">Todos</button>
+            <button class="np-pop-link" onclick="npPopSeleccionarVisibles(false)">Ninguno</button>
+            <button class="np-pop-link" onclick="npPopLimpiarCol()">Limpiar</button>
+        </div>
+        <div class="np-pop-list" id="npPopList"></div>
+        <div id="npPopInfo" style="font-size:0.72em;color:var(--text-3);margin-top:5px;"></div>
+        <div class="np-pop-foot">
+            <button class="np-pop-link" onclick="cerrarNpPopover()">Cancelar</button>
+            <button class="btn btn-primary" style="padding:5px 14px;font-size:0.78em;border-radius:8px;" onclick="aplicarNpPopFiltro()">Aplicar</button>
+        </div>`;
+
+    const rect = btn.getBoundingClientRect();
+    const popW = 275;
+    let left = rect.left;
+    if (left + popW > window.innerWidth - 12) left = Math.max(12, window.innerWidth - popW - 12);
+    let top = rect.bottom + 6;
+    if (top + 360 > window.innerHeight) top = Math.max(12, window.innerHeight - 370);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+    pop.classList.add('open');
+    renderNpPopOpciones();
+    const inp = document.getElementById('npPopSearch');
+    if (inp) inp.focus();
+}
+
+function _npPopFiltrados() {
+    const q = (document.getElementById('npPopSearch')?.value || '').trim().toLowerCase();
+    return q ? npPopAllVals.filter(x => x.val.toLowerCase().includes(q)) : npPopAllVals;
+}
+
+function renderNpPopOpciones() {
+    const listEl = document.getElementById('npPopList');
+    const infoEl = document.getElementById('npPopInfo');
+    if (!listEl) return;
+    const visibles = _npPopFiltrados();
+    const MAX_MOSTRAR = 250;
+    const recorte = visibles.slice(0, MAX_MOSTRAR);
+    if (!recorte.length) {
+        listEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-3);font-size:0.8em;">Sin coincidencias</div>';
+    } else {
+        listEl.innerHTML = recorte.map((x, idx) => `
+            <label class="np-pop-item" title="${_esc(x.val)}">
+                <input type="checkbox" data-idx="${idx}" ${npPopDraft.has(x.val) ? 'checked' : ''} onchange="npPopToggle(${idx}, this.checked)">
+                <span class="np-pop-lbl">${_esc(x.val)}</span>
+                <span class="np-pop-cnt">(${x.count})</span>
+            </label>`).join('');
+    }
+    listEl._visibles = recorte;
+    if (visibles.length > MAX_MOSTRAR) {
+        infoEl.textContent = `Mostrando ${MAX_MOSTRAR} de ${visibles.length} valores (usá el buscador para acotar).`;
+    } else {
+        infoEl.textContent = `${npPopDraft.size} de ${npPopAllVals.length} seleccionado(s).`;
+    }
+}
+
+function npPopToggle(idx, checked) {
+    const listEl = document.getElementById('npPopList');
+    const item = listEl && listEl._visibles && listEl._visibles[idx];
+    if (!item) return;
+    if (checked) npPopDraft.add(item.val);
+    else npPopDraft.delete(item.val);
+    const infoEl = document.getElementById('npPopInfo');
+    if (infoEl) infoEl.textContent = `${npPopDraft.size} de ${npPopAllVals.length} seleccionado(s).`;
+}
+
+function npPopSeleccionarVisibles(marcar) {
+    const visibles = _npPopFiltrados();
+    for (const x of visibles) {
+        if (marcar) npPopDraft.add(x.val);
+        else npPopDraft.delete(x.val);
+    }
+    renderNpPopOpciones();
+}
+
+function npPopLimpiarCol() {
+    if (npPopCol) delete npColFiltros[npPopCol];
+    cerrarNpPopover();
+    filtrarNpLocal();
+}
+
+function aplicarNpPopFiltro() {
+    if (!npPopCol) return;
+    const todosMarcados = npPopAllVals.every(x => npPopDraft.has(x.val));
+    if (todosMarcados) {
+        delete npColFiltros[npPopCol];
+    } else {
+        npColFiltros[npPopCol] = new Set(npPopDraft);
+    }
+    cerrarNpPopover();
+    filtrarNpLocal();
+}
+
+function cerrarNpPopover() {
+    npPopCol = null;
+    const pop = document.getElementById('npColPop');
+    if (pop) pop.classList.remove('open');
+}
 
 function switchNpTab(tab, el) {
     document.querySelectorAll('#npTabs .tab').forEach(t => t.classList.remove('active'));
@@ -1331,29 +1622,38 @@ function renderNpTodo() {
 
 function filtrarNpLocal() {
     if (!npDatos) return;
-    const q = (document.getElementById('npBuscar').value || '').trim().toLowerCase();
-    let lista = npDatos.notas || [];
-    if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
-    else if (npFiltro === 'anular') lista = lista.filter(n => n.alerta === 'anular');
-    else if (npFiltro === 'sin_obs') lista = lista.filter(n => !n.observaciones_completas);
-    if (q) {
-        lista = lista.filter(n =>
-            [n.nro_nota, n.estado, n.area, n.solicitante, n.descripcion, n.observaciones, n.expediente]
-                .some(v => String(v || '').toLowerCase().includes(q))
-        );
+    let lista = _notasBaseFiltradas(null);
+    if (npSort.col) {
+        lista.sort((a, b) => _cmpNp(a, b, npSort.col, npSort.dir));
+    }
+
+    const total = (npDatos.notas || []).length;
+    const badgeCnt = document.getElementById('npCountBadge');
+    if (badgeCnt) badgeCnt.textContent = `${_fmtNum(lista.length)} / ${_fmtNum(total)}`;
+
+    const cantFiltrosCol = Object.keys(npColFiltros).length;
+    const btnLimpiar = document.getElementById('btnLimpiarFiltrosCol');
+    if (btnLimpiar) {
+        btnLimpiar.style.display = cantFiltrosCol ? 'inline-block' : 'none';
+        btnLimpiar.textContent = `✕ Limpiar filtros (${cantFiltrosCol})`;
     }
 
     const wrap = document.getElementById('npTablaWrap');
-    if (!lista.length) {
-        wrap.innerHTML = '<div style="text-align:center;padding:28px;color:var(--text-3);font-size:0.9em;">No hay notas de pedido para mostrar con este filtro.</div>';
-        return;
-    }
-    wrap.innerHTML = `<table class="dtable np-table">
-        <thead><tr>
-            <th>N° Nota / Fecha</th><th>Estado</th><th>Último cambio</th><th>Días háb.</th>
-            <th>Alerta</th><th>N° Expediente</th><th>Importe</th><th>Observaciones</th><th></th>
-        </tr></thead><tbody>` +
-        lista.map(n => {
+    const thead = `<thead><tr>` + NP_COLS.map(c => {
+        const ordActivo = npSort.col === c.key;
+        const ico = ordActivo ? (npSort.dir === 'asc' ? '▲' : '▼') : '⇅';
+        const filtActivo = Boolean(npColFiltros[c.key]);
+        return `<th style="text-align:${c.align}">
+            <div class="np-th-inner">
+                <span class="np-th-sort ${ordActivo ? 'active' : ''}" onclick="toggleNpSort('${c.key}')" title="Ordenar por ${_esc(c.label)}">${_esc(c.label)} <span class="np-sort-ico">${ico}</span></span>
+                <button class="np-th-fbtn ${filtActivo ? 'active' : ''}" onclick="abrirNpFiltroCol('${c.key}', this, event)" title="Filtrar ${_esc(c.label)}">▾</button>
+            </div>
+        </th>`;
+    }).join('') + `<th></th></tr></thead>`;
+
+    const tbody = !lista.length
+        ? `<tbody><tr><td colspan="${NP_COLS.length + 1}" style="text-align:center;padding:28px;color:var(--text-3);font-size:0.9em;">No hay notas de pedido para mostrar con estos filtros.</td></tr></tbody>`
+        : `<tbody>` + lista.map(n => {
             const badgeAlerta = n.alerta === 'anular'
                 ? '<span class="badge fail">🚫 Anular (&gt;2d)</span>'
                 : n.alerta === 'a_autorizar'
@@ -1366,22 +1666,25 @@ function filtrarNpLocal() {
                     : '<span class="badge warn" style="font-size:0.72em;">Pendiente bot</span>');
             const expte = n.expediente || n.area || '—';
             const abiertaTag = n.abierta === 'SI' ? ' <span class="badge ok" style="font-size:0.7em;">Abierta</span>' : '';
+            const fechaCambioSolo = _soloFecha(n.fecha_ultimo_cambio_estado) || '—';
             return `<tr class="np-row" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalDetalleNp(this.dataset.nro)">
-                <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}${n.fecha_nota ? '<br><span style="color:var(--text-3);font-size:0.78em">' + _esc(n.fecha_nota) + '</span>' : ''}</td>
+                <td style="font-family:var(--mono);font-weight:600;white-space:nowrap">${_esc(n.nro_nota)}</td>
+                <td style="font-family:var(--mono);font-size:0.84em;color:var(--text-2);white-space:nowrap">${_esc(n.fecha_nota || '—')}</td>
                 <td style="white-space:nowrap">${_esc(n.estado)}${abiertaTag}</td>
-                <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
-                <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
-                <td style="white-space:nowrap">${badgeAlerta}</td>
                 <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(expte)}</td>
                 <td style="font-family:var(--mono);white-space:nowrap">${_money(n.importe)}</td>
                 <td><div class="np-obs" title="${_esc(n.observaciones || '')}">${obsTxt}</div></td>
+                <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(fechaCambioSolo)}</td>
+                <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
+                <td style="white-space:nowrap">${badgeAlerta}</td>
                 <td style="white-space:nowrap">
                     <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" title="Editar observaciones" data-nro="${_esc(n.nro_nota)}" onclick="event.stopPropagation();abrirModalObs(this.dataset.nro)">✏️</button>
                     <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" title="Historial de estados" data-nro="${_esc(n.nro_nota)}" onclick="event.stopPropagation();abrirModalHistNp(this.dataset.nro)">🕒</button>
                 </td>
             </tr>`;
-        }).join('') +
-        `</tbody></table>`;
+        }).join('') + `</tbody>`;
+
+    wrap.innerHTML = `<table class="dtable np-table">${thead}${tbody}</table>`;
 }
 
 function renderNpAlertasPreview() {
@@ -1615,8 +1918,12 @@ function cerrarNpModal() {
 }
 
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') cerrarNpModal();
+    if (e.key === 'Escape') {
+        cerrarNpModal();
+        cerrarNpPopover();
+    }
 });
+document.addEventListener('click', () => cerrarNpPopover());
 </script>
 </body>
 </html>
