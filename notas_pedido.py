@@ -36,6 +36,7 @@ logger = logging.getLogger('gatekeeper.notas_pedido')
 
 CLAVE_DESTINATARIOS = 'np_destinatarios_alerta'
 CLAVE_ULTIMA_SYNC = 'np_ultima_sync'
+CLAVE_REENCOLAR_BANNER = 'np_reencolar_banner_v1'
 
 DIAS_ALERTA_A_AUTORIZAR = 1.0
 DIAS_ALERTA_ANULAR = 2.0
@@ -556,6 +557,14 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     valores['fecha_ultimo_cambio_estado'] = fecha_cambio
                     valores['ultima_alerta_a_autorizar'] = None
                     valores['ultima_alerta_anular'] = None
+                    obs_prev = str(prev.get('observaciones') or '').strip()
+                    if (
+                        not obs_nueva
+                        and estado_norm not in ESTADOS_INACTIVOS
+                        and (obs_prev in ('', '-') or es_banner_suaf(obs_prev))
+                    ):
+                        valores['observaciones'] = ''
+                        valores['observaciones_completas'] = False
                     lote_hist.append({
                         'nro_nota': nro,
                         'estado_anterior': prev['estado'],
@@ -672,27 +681,45 @@ def actualizar_observaciones(items, origen='bot'):
 
 
 def sanear_observaciones_banner():
-    """Reemplaza por '-' observaciones que hayan guardado por error el banner BIENVENIDO/Advertencia de SUAF."""
+    """
+    Re-encola para el bot (observaciones='', observaciones_completas=False) las notas
+    que hayan guardado por error el banner BIENVENIDO/Advertencia de SUAF.
+    Además, una sola vez (np_reencolar_banner_v1), re-encola las filas convertidas
+    previamente a '-' para que el bot corregido verifique si tienen observaciones reales.
+    """
     ahora = db.ahora_ar()
     t = db.notas_de_pedido
     with db.engine.begin() as cx:
+        ya_reencolo_guion = cx.execute(
+            select(db.sistema.c.valor).where(db.sistema.c.clave == CLAVE_REENCOLAR_BANNER)
+        ).first() is not None
+
         candidatas = cx.execute(
             select(t.c.nro_nota, t.c.observaciones).where(
                 t.c.observaciones.ilike('%BIENVENIDO:%')
                 | t.c.observaciones.ilike('%Advertencia! Usted%')
+                | (t.c.observaciones == '-')
             )
         ).all()
-        nros = [r.nro_nota for r in candidatas if es_banner_suaf(r.observaciones)]
+
+        nros = []
+        for r in candidatas:
+            obs = str(r.observaciones or '').strip()
+            if es_banner_suaf(obs) or (not ya_reencolo_guion and obs == '-'):
+                nros.append(r.nro_nota)
+
         if nros:
             cx.execute(
                 update(t).where(t.c.nro_nota.in_(nros)).values(
-                    observaciones='-',
-                    observaciones_completas=True,
+                    observaciones='',
+                    observaciones_completas=False,
                     ultima_actualizacion=ahora,
                 )
             )
+        if not ya_reencolo_guion:
+            _guardar_sistema(cx, CLAVE_REENCOLAR_BANNER, '1')
     if nros:
-        logger.info('Saneadas %d observaciones con banner SUAF -> "-"', len(nros))
+        logger.info('Re-encoladas %d observaciones afectadas por banner SUAF para re-lectura del bot', len(nros))
     return len(nros)
 
 

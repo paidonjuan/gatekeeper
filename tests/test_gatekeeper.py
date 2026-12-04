@@ -565,9 +565,9 @@ class TestGatekeeper(unittest.TestCase):
     def test_sanear_observaciones_banner_y_vacias_bot(self):
         np_mod.sincronizar_notas([
             {'nro_nota': '2026/000168', 'estado': 'ANULADO'},
-            {'nro_nota': '2026/000187', 'estado': 'ANULADO'},
+            {'nro_nota': '2026/000187', 'estado': 'GENERADO'},
             {'nro_nota': '2026/000188', 'estado': 'CERRADA'},
-            {'nro_nota': '2026/000199', 'estado': 'CERRADA'},
+            {'nro_nota': '2026/000199', 'estado': 'P/AUTORIZAR'},
         ], origen='bot')
 
         # 1) Al recibir banner SUAF o vacío desde el bot, guarda '-'
@@ -584,7 +584,7 @@ class TestGatekeeper(unittest.TestCase):
         self.assertTrue(por_nro['2026/000187']['observaciones_completas'])
         self.assertEqual(por_nro['2026/000188']['observaciones'], 'COMPRA DE INSUMOS')
 
-        # 2) Saneamiento automático en DB para filas ya guardadas con banner
+        # 2) Primera ejecución de sanear_observaciones_banner re-encola banners y '-' previos una sola vez
         from sqlalchemy import update as sq_update
         with db.engine.begin() as cx:
             cx.execute(
@@ -596,11 +596,25 @@ class TestGatekeeper(unittest.TestCase):
                 )
             )
         cant = np_mod.sanear_observaciones_banner()
-        self.assertEqual(cant, 1)
-        self.assertEqual(np_mod.sanear_observaciones_banner(), 0)
+        self.assertEqual(cant, 3)  # 000168 ('-'), 000187 ('-'), 000199 (banner)
         por_nro2 = {n['nro_nota']: n for n in np_mod.listar_notas()['notas']}
-        self.assertEqual(por_nro2['2026/000199']['observaciones'], '-')
+        self.assertFalse(por_nro2['2026/000199']['observaciones_completas'])
         self.assertEqual(por_nro2['2026/000188']['observaciones'], 'COMPRA DE INSUMOS')
+
+        # 3) Un '-' guardado luego por el bot ya NO se vuelve a re-encolar en futuros reinicios
+        np_mod.actualizar_observaciones([
+            {'nro_nota': '2026/000168', 'observaciones': '-'},
+            {'nro_nota': '2026/000187', 'observaciones': '-'},
+            {'nro_nota': '2026/000199', 'observaciones': 'ADQUISICION REAL'},
+        ], origen='bot')
+        self.assertEqual(np_mod.sanear_observaciones_banner(), 0)
+
+        # 4) Si una nota con '-' pasa de GENERADO a P/AUTORIZAR, se re-encola automáticamente para el bot
+        np_mod.sincronizar_notas([
+            {'nro_nota': '2026/000187', 'estado': 'P/AUTORIZAR'},
+        ], origen='bot')
+        pend_nros = [p['nro_nota'] for p in np_mod.notas_sin_observaciones()]
+        self.assertEqual(pend_nros, ['2026/000187'])
 
 
 if __name__ == '__main__':
