@@ -1425,6 +1425,10 @@ try:
     reg.registro_firmantes.migrar()     # una sola vez: registro por factura + recuperar historial
 except Exception as _e:
     logger.error(f"No se pudo migrar el registro de firmantes: {_e}", exc_info=True)
+try:
+    np_mod.sanear_observaciones_banner()
+except Exception as _e:
+    logger.error(f"No se pudieron sanear observaciones de banner SUAF: {_e}", exc_info=True)
 
 
 if __name__ == '__main__':

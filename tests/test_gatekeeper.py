@@ -562,6 +562,46 @@ class TestGatekeeper(unittest.TestCase):
         self.assertEqual(r_hist.status_code, 200)
         self.assertEqual(len(r_hist.get_json()['historial']), 1)
 
+    def test_sanear_observaciones_banner_y_vacias_bot(self):
+        np_mod.sincronizar_notas([
+            {'nro_nota': '2026/000168', 'estado': 'ANULADO'},
+            {'nro_nota': '2026/000187', 'estado': 'ANULADO'},
+            {'nro_nota': '2026/000188', 'estado': 'CERRADA'},
+            {'nro_nota': '2026/000199', 'estado': 'CERRADA'},
+        ], origen='bot')
+
+        # 1) Al recibir banner SUAF o vacío desde el bot, guarda '-'
+        np_mod.actualizar_observaciones([
+            {'nro_nota': '2026/000168', 'observaciones': 'BIENVENIDO: D38987125 - APOSTOLI,SANTIAGO TOMAS'},
+            {'nro_nota': '2026/000187', 'observaciones': ''},
+            {'nro_nota': '2026/000188', 'observaciones': 'COMPRA DE INSUMOS'},
+        ], origen='bot')
+
+        por_nro = {n['nro_nota']: n for n in np_mod.listar_notas()['notas']}
+        self.assertEqual(por_nro['2026/000168']['observaciones'], '-')
+        self.assertTrue(por_nro['2026/000168']['observaciones_completas'])
+        self.assertEqual(por_nro['2026/000187']['observaciones'], '-')
+        self.assertTrue(por_nro['2026/000187']['observaciones_completas'])
+        self.assertEqual(por_nro['2026/000188']['observaciones'], 'COMPRA DE INSUMOS')
+
+        # 2) Saneamiento automático en DB para filas ya guardadas con banner
+        from sqlalchemy import update as sq_update
+        with db.engine.begin() as cx:
+            cx.execute(
+                sq_update(db.notas_de_pedido)
+                .where(db.notas_de_pedido.c.nro_nota == '2026/000199')
+                .values(
+                    observaciones='BIENVENIDO: D38987125 - APOSTOLI,SANTIAGO TOMAS',
+                    observaciones_completas=True,
+                )
+            )
+        cant = np_mod.sanear_observaciones_banner()
+        self.assertEqual(cant, 1)
+        self.assertEqual(np_mod.sanear_observaciones_banner(), 0)
+        por_nro2 = {n['nro_nota']: n for n in np_mod.listar_notas()['notas']}
+        self.assertEqual(por_nro2['2026/000199']['observaciones'], '-')
+        self.assertEqual(por_nro2['2026/000188']['observaciones'], 'COMPRA DE INSUMOS')
+
 
 if __name__ == '__main__':
     unittest.main()

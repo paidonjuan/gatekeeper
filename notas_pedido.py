@@ -68,6 +68,16 @@ ESTADOS_INACTIVOS = {
 }
 
 _RE_EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+_RE_BANNER_SUAF = re.compile(
+    r'^\s*(?:advertencia!\s*usted\s+est[aá]\s+en\s+el\s+sitio\s+de\s+prueba|bienvenido\s*:)',
+    re.IGNORECASE,
+)
+
+
+def es_banner_suaf(texto):
+    """Detecta encabezados de sesión/advertencia de SUAF capturados por error cuando Observaciones está vacío."""
+    s = str(texto or '').replace('\xa0', ' ').strip()
+    return bool(s and _RE_BANNER_SUAF.match(s))
 
 
 class ErrorNotasPedido(Exception):
@@ -639,8 +649,12 @@ def actualizar_observaciones(items, origen='bot'):
             nro = str(it.get('nro_nota') or '').strip()
             if not nro:
                 continue
-            obs = str(it.get('observaciones') or '').strip()
+            obs = str(it.get('observaciones') or '').replace('\xa0', ' ').strip()
             completa = bool(it.get('observaciones_completas', True))
+            if es_banner_suaf(obs):
+                obs = '-'
+            elif completa and not obs and str(origen or '').lower().startswith('bot'):
+                obs = '-'
             res = cx.execute(
                 update(t).where(t.c.nro_nota == nro).values(
                     observaciones=obs,
@@ -655,6 +669,31 @@ def actualizar_observaciones(items, origen='bot'):
     logger.info('Observaciones actualizadas por %s: %d ok, %d no encontradas',
                 origen, actualizadas, len(no_encontradas))
     return {'actualizadas': actualizadas, 'no_encontradas': no_encontradas}
+
+
+def sanear_observaciones_banner():
+    """Reemplaza por '-' observaciones que hayan guardado por error el banner BIENVENIDO/Advertencia de SUAF."""
+    ahora = db.ahora_ar()
+    t = db.notas_de_pedido
+    with db.engine.begin() as cx:
+        candidatas = cx.execute(
+            select(t.c.nro_nota, t.c.observaciones).where(
+                t.c.observaciones.ilike('%BIENVENIDO:%')
+                | t.c.observaciones.ilike('%Advertencia! Usted%')
+            )
+        ).all()
+        nros = [r.nro_nota for r in candidatas if es_banner_suaf(r.observaciones)]
+        if nros:
+            cx.execute(
+                update(t).where(t.c.nro_nota.in_(nros)).values(
+                    observaciones='-',
+                    observaciones_completas=True,
+                    ultima_actualizacion=ahora,
+                )
+            )
+    if nros:
+        logger.info('Saneadas %d observaciones con banner SUAF -> "-"', len(nros))
+    return len(nros)
 
 
 def obtener_historial_nota(nro_nota):
