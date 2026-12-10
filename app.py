@@ -1390,7 +1390,7 @@ def api_notas_config():
 
 @app.route('/api/notas-pedido/alertas/enviar', methods=['POST'])
 def api_notas_enviar_alertas():
-    """Evalúa y envía alertas por mail (>1 día hábil 'A autorizar' y >2 días hábiles 'Autorizado')."""
+    """Evalúa y envía alertas por mail (>5 días 'Generado', >5 días 'P/Autorizar' y >10 días 'Autorizado')."""
     payload = request.get_json(silent=True) or {}
     forzar = bool(payload.get('forzar', False))
     try:

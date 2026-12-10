@@ -415,11 +415,18 @@ class TestGatekeeper(unittest.TestCase):
         self.assertEqual(len(np_mod.obtener_historial_nota('NP-200')), 2)
 
     def test_notas_pedido_alertas_mail_y_no_duplica_en_el_dia(self):
-        # Lunes 02/03 09:00 -> Jueves 05/03 10:00 = 3+ días hábiles
+        # Ahora: Miércoles 18/03/2026 10:00
+        # - 02/03 09:00 -> 18/03 10:00 = 12+ días hábiles (>10 -> alerta 'anular')
+        # - 10/03 09:00 -> 18/03 10:00 = 6+ días hábiles (>5 -> alerta 'a_autorizar' / 'generado')
+        # - 13/03 09:00 -> 18/03 10:00 = 3+ días hábiles (<=5 -> sin alerta)
+        # - 09/03 09:00 -> 18/03 10:00 = 7+ días hábiles (Autorizado <=10 -> sin alerta)
         np_mod.sincronizar_notas([
-            {'nro_nota': 'NP-AUT', 'estado': 'A autorizar', 'fecha_estado': '03/03/2026 09:00:00', 'area': 'A1'},
+            {'nro_nota': 'NP-GEN', 'estado': 'Generado', 'fecha_estado': '10/03/2026 09:00:00', 'area': 'A0'},
+            {'nro_nota': 'NP-AUT', 'estado': 'P/Autorizar', 'fecha_estado': '10/03/2026 09:00:00', 'area': 'A1'},
             {'nro_nota': 'NP-ANU', 'estado': 'Autorizado', 'fecha_estado': '02/03/2026 09:00:00', 'area': 'A2'},
-            {'nro_nota': 'NP-OK', 'estado': 'A autorizar', 'fecha_estado': '05/03/2026 08:00:00', 'area': 'A3'},
+            {'nro_nota': 'NP-OK-GEN', 'estado': 'Generado', 'fecha_estado': '13/03/2026 09:00:00', 'area': 'A3'},
+            {'nro_nota': 'NP-OK-AUT', 'estado': 'P/Autorizar', 'fecha_estado': '13/03/2026 09:00:00', 'area': 'A4'},
+            {'nro_nota': 'NP-OK-ANU', 'estado': 'Autorizado', 'fecha_estado': '09/03/2026 09:00:00', 'area': 'A5'},
         ], origen='bot')
         np_mod.guardar_destinatarios('destino1@cba.gov.ar, destino2@cba.gov.ar', 'admin')
 
@@ -428,25 +435,30 @@ class TestGatekeeper(unittest.TestCase):
         def fake_smtp(dest, asunto, txt, html_body):
             enviados.append((dest, asunto, txt, html_body))
 
-        ahora = datetime(2026, 3, 5, 10, 0, 0)  # jueves
+        ahora = datetime(2026, 3, 18, 10, 0, 0)  # miércoles
         r1 = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora, _enviador=fake_smtp)
-        self.assertEqual(r1['enviados'], 2)
+        self.assertEqual(r1['enviados'], 3)
+        self.assertEqual(r1['generado'], 1)
         self.assertEqual(r1['a_autorizar'], 1)
         self.assertEqual(r1['anular'], 1)
-        self.assertEqual(len(enviados), 2)
-        self.assertIn('NP-AUT', enviados[0][2])
-        self.assertIn('NP-ANU', enviados[1][2])
-        self.assertNotIn('NP-OK', enviados[0][2])
+        self.assertEqual(len(enviados), 3)
+        self.assertIn('NP-GEN', enviados[0][2])
+        self.assertIn('NP-AUT', enviados[1][2])
+        self.assertIn('NP-ANU', enviados[2][2])
+        for _, _, txt, _ in enviados:
+            self.assertNotIn('NP-OK-GEN', txt)
+            self.assertNotIn('NP-OK-AUT', txt)
+            self.assertNotIn('NP-OK-ANU', txt)
 
         # Segundo intento el mismo día sin forzar -> 0 correos
         r2 = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora + timedelta(hours=2), _enviador=fake_smtp)
         self.assertEqual(r2['enviados'], 0)
-        self.assertEqual(len(enviados), 2)
+        self.assertEqual(len(enviados), 3)
 
-        # Con forzar=True -> vuelve a enviar ambos
+        # Con forzar=True -> vuelve a enviar los tres
         r3 = np_mod.enviar_alertas(origen='admin', forzar=True, ahora=ahora + timedelta(hours=3), _enviador=fake_smtp)
-        self.assertEqual(r3['enviados'], 2)
-        self.assertEqual(len(np_mod.historial_alertas()), 4)
+        self.assertEqual(r3['enviados'], 3)
+        self.assertEqual(len(np_mod.historial_alertas()), 6)
 
     def test_notas_pedido_api_bot_token_y_pantalla(self):
         client = gk_app.app.test_client()
@@ -543,13 +555,17 @@ class TestGatekeeper(unittest.TestCase):
         res = np_mod.sincronizar_notas(notas, origen='bot_suaf', nombre_archivo='REPORTE_NP.csv')
         self.assertEqual(res['nuevas'], 5)
 
-        listado = np_mod.listar_notas(ahora=db.ahora_ar() + timedelta(days=5))
+        # 18 días corridos después (~12-13 días hábiles): superan >5 (GENERADO y P/AUTORIZAR) y >10 (AUTORIZADO)
+        listado = np_mod.listar_notas(ahora=db.ahora_ar() + timedelta(days=18))
+        self.assertEqual(listado['resumen']['generado'], 1)
+        self.assertEqual(listado['resumen']['alerta_generado'], 1)
         self.assertEqual(listado['resumen']['a_autorizar'], 1)
         self.assertEqual(listado['resumen']['alerta_a_autorizar'], 1)
         self.assertEqual(listado['resumen']['autorizado'], 1)
         self.assertEqual(listado['resumen']['alerta_anular'], 1)
         por_nro_ui = {n['nro_nota']: n for n in listado['notas']}
         self.assertEqual(por_nro_ui['2026/001437']['abierta'], 'SI')
+        self.assertEqual(por_nro_ui['2026/001535']['alerta'], 'generado')
         self.assertEqual(por_nro_ui['2026/001530']['alerta'], 'a_autorizar')
         self.assertEqual(por_nro_ui['2026/001537']['alerta'], 'anular')
 

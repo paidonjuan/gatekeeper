@@ -38,8 +38,14 @@ CLAVE_DESTINATARIOS = 'np_destinatarios_alerta'
 CLAVE_ULTIMA_SYNC = 'np_ultima_sync'
 CLAVE_REENCOLAR_BANNER = 'np_reencolar_banner_v1'
 
-DIAS_ALERTA_A_AUTORIZAR = 1.0
-DIAS_ALERTA_ANULAR = 2.0
+DIAS_ALERTA_GENERADO = 5.0
+DIAS_ALERTA_A_AUTORIZAR = 5.0
+DIAS_ALERTA_ANULAR = 10.0
+
+ESTADOS_GENERADO = {
+    'generado',
+    'generada',
+}
 
 ESTADOS_A_AUTORIZAR = {
     'a autorizar',
@@ -107,6 +113,8 @@ def normalizar_estado_np(estado):
 
 
 def clasificar_estado(estado_norm):
+    if estado_norm in ESTADOS_GENERADO:
+        return 'generado'
     if estado_norm in ESTADOS_A_AUTORIZAR:
         return 'a_autorizar'
     if estado_norm in ESTADOS_AUTORIZADO:
@@ -169,9 +177,11 @@ def dias_habiles_desde(inicio, fin=None):
 
 
 def tipo_alerta(estado_norm, fecha_cambio, ahora=None):
-    """Devuelve ('a_autorizar' | 'anular' | None, dias_habiles)."""
+    """Devuelve ('generado' | 'a_autorizar' | 'anular' | None, dias_habiles)."""
     dias = dias_habiles_desde(fecha_cambio, ahora)
     cat = clasificar_estado(estado_norm)
+    if cat == 'generado' and dias > DIAS_ALERTA_GENERADO:
+        return 'generado', dias
     if cat == 'a_autorizar' and dias > DIAS_ALERTA_A_AUTORIZAR:
         return 'a_autorizar', dias
     if cat == 'autorizado' and dias > DIAS_ALERTA_ANULAR:
@@ -555,6 +565,7 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                 if cambio:
                     fecha_cambio = ahora
                     valores['fecha_ultimo_cambio_estado'] = fecha_cambio
+                    valores['ultima_alerta_generado'] = None
                     valores['ultima_alerta_a_autorizar'] = None
                     valores['ultima_alerta_anular'] = None
                     obs_prev = str(prev.get('observaciones') or '').strip()
@@ -774,6 +785,10 @@ def _serializar_nota(f, ahora):
             f['ultima_actualizacion'].strftime('%d/%m/%Y %H:%M')
             if f['ultima_actualizacion'] else ''
         ),
+        'ultima_alerta_generado': (
+            f['ultima_alerta_generado'].strftime('%d/%m/%Y %H:%M')
+            if f.get('ultima_alerta_generado') else ''
+        ),
         'ultima_alerta_a_autorizar': (
             f['ultima_alerta_a_autorizar'].strftime('%d/%m/%Y %H:%M')
             if f['ultima_alerta_a_autorizar'] else ''
@@ -796,6 +811,8 @@ def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=N
     todas = [_serializar_nota(f, ahora) for f in filas]
     resumen = {
         'total': len(todas),
+        'generado': sum(1 for n in todas if n['categoria'] == 'generado'),
+        'alerta_generado': sum(1 for n in todas if n['alerta'] == 'generado'),
         'a_autorizar': sum(1 for n in todas if n['categoria'] == 'a_autorizar'),
         'alerta_a_autorizar': sum(1 for n in todas if n['alerta'] == 'a_autorizar'),
         'autorizado': sum(1 for n in todas if n['categoria'] == 'autorizado'),
@@ -808,7 +825,9 @@ def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=N
     if estado:
         est_norm = normalizar_estado_np(estado)
         filtradas = [n for n in filtradas if n['estado_norm'] == est_norm]
-    if alerta == 'a_autorizar':
+    if alerta == 'generado':
+        filtradas = [n for n in filtradas if n['alerta'] == 'generado']
+    elif alerta == 'a_autorizar':
         filtradas = [n for n in filtradas if n['alerta'] == 'a_autorizar']
     elif alerta == 'anular':
         filtradas = [n for n in filtradas if n['alerta'] == 'anular']
@@ -825,8 +844,8 @@ def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=N
             ))
         ]
 
-    # Ordenar primero las que tienen alerta (anular -> a_autorizar), luego mayor antigüedad.
-    prioridad = {'anular': 0, 'a_autorizar': 1, None: 2}
+    # Ordenar primero las que tienen alerta (anular -> a_autorizar -> generado), luego mayor antigüedad.
+    prioridad = {'anular': 0, 'a_autorizar': 1, 'generado': 2, None: 3}
     filtradas.sort(key=lambda n: (prioridad[n['alerta']], -n['dias_habiles'], n['nro_nota']))
 
     return {
@@ -914,19 +933,24 @@ def _enviar_smtp(destinatarios, asunto, cuerpo_texto, cuerpo_html):
 
 
 def _armar_correo(tipo, notas, ahora):
-    es_anular = tipo == 'anular'
     n = len(notas)
-    if es_anular:
-        asunto = f"[Gatekeeper] ANULAR: {n} nota(s) de pedido en 'Autorizado' hace más de 2 días hábiles"
+    if tipo == 'anular':
+        asunto = f"[Gatekeeper] ANULAR: {n} nota(s) de pedido en 'Autorizado' hace más de 10 días hábiles"
         intro = (
-            f"Las siguientes {n} nota(s) de pedido llevan más de 2 días hábiles en estado "
-            "'Autorizado' y deben anularse:"
+            f"Las siguientes {n} nota(s) de pedido llevan más de 10 días hábiles en estado "
+            "'Autorizado' y deben revisarse/anularse:"
         )
         color = '#c62828'
-    else:
-        asunto = f"[Gatekeeper] Alerta: {n} nota(s) de pedido en 'A autorizar' hace más de 1 día hábil"
+    elif tipo == 'generado':
+        asunto = f"[Gatekeeper] Alerta: {n} nota(s) de pedido en 'Generado' hace más de 5 días hábiles"
         intro = (
-            f"Las siguientes {n} nota(s) de pedido llevan más de 1 día hábil en estado 'A autorizar':"
+            f"Las siguientes {n} nota(s) de pedido llevan más de 5 días hábiles en estado 'Generado':"
+        )
+        color = '#0369a1'
+    else:
+        asunto = f"[Gatekeeper] Alerta: {n} nota(s) de pedido en 'P/Autorizar' hace más de 5 días hábiles"
+        intro = (
+            f"Las siguientes {n} nota(s) de pedido llevan más de 5 días hábiles en estado 'P/Autorizar':"
         )
         color = '#b45309'
 
@@ -984,10 +1008,14 @@ def evaluar_alertas(ahora=None, solo_pendientes_hoy=True):
     with db.engine.connect() as cx:
         filas = cx.execute(select(t).order_by(t.c.fecha_ultimo_cambio_estado.asc())).mappings().all()
 
-    a_autorizar, anular = [], []
+    generado, a_autorizar, anular = [], [], []
     for f in filas:
         alerta, _ = tipo_alerta(f['estado_norm'], f['fecha_ultimo_cambio_estado'], ahora)
-        if alerta == 'a_autorizar':
+        if alerta == 'generado':
+            ya_hoy = f.get('ultima_alerta_generado') and f['ultima_alerta_generado'].date() == hoy
+            if not solo_pendientes_hoy or not ya_hoy:
+                generado.append(_serializar_nota(f, ahora))
+        elif alerta == 'a_autorizar':
             ya_hoy = f['ultima_alerta_a_autorizar'] and f['ultima_alerta_a_autorizar'].date() == hoy
             if not solo_pendientes_hoy or not ya_hoy:
                 a_autorizar.append(_serializar_nota(f, ahora))
@@ -995,24 +1023,26 @@ def evaluar_alertas(ahora=None, solo_pendientes_hoy=True):
             ya_hoy = f['ultima_alerta_anular'] and f['ultima_alerta_anular'].date() == hoy
             if not solo_pendientes_hoy or not ya_hoy:
                 anular.append(_serializar_nota(f, ahora))
-    return {'a_autorizar': a_autorizar, 'anular': anular}
+    return {'generado': generado, 'a_autorizar': a_autorizar, 'anular': anular}
 
 
 def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
     """
-    Evalúa y envía hasta dos correos independientes (solo si hay notas que correspondan):
-    - 'a_autorizar': notas con > 1 día hábil en estado "A autorizar"
-    - 'anular': notas con > 2 días hábiles en estado "Autorizado"
+    Evalúa y envía hasta tres correos independientes (solo si hay notas que correspondan):
+    - 'generado': notas con > 5 días hábiles en estado "Generado"
+    - 'a_autorizar': notas con > 5 días hábiles en estado "P/Autorizar"
+    - 'anular': notas con > 10 días hábiles en estado "Autorizado"
     Si `forzar=False`, evita reenviar en el mismo día alertas ya enviadas hoy.
     """
     ahora = ahora or db.ahora_ar()
     destinatarios = obtener_destinatarios()
     pendientes = evaluar_alertas(ahora=ahora, solo_pendientes_hoy=not forzar)
 
-    if not pendientes['a_autorizar'] and not pendientes['anular']:
+    if not pendientes['generado'] and not pendientes['a_autorizar'] and not pendientes['anular']:
         return {
             'ok': True,
             'enviados': 0,
+            'generado': 0,
             'a_autorizar': 0,
             'anular': 0,
             'mensaje': 'No hay notas pendientes de alerta para enviar en este momento.',
@@ -1029,6 +1059,7 @@ def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
     log_t = db.notas_pedido_alertas_log
 
     for tipo, lista, col_marca in (
+        ('generado', pendientes['generado'], 'ultima_alerta_generado'),
         ('a_autorizar', pendientes['a_autorizar'], 'ultima_alerta_a_autorizar'),
         ('anular', pendientes['anular'], 'ultima_alerta_anular'),
     ):
@@ -1060,12 +1091,14 @@ def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
     return {
         'ok': True,
         'enviados': enviados,
+        'generado': len(pendientes['generado']),
         'a_autorizar': len(pendientes['a_autorizar']),
         'anular': len(pendientes['anular']),
         'destinatarios': destinatarios,
         'mensaje': (
             f"Se enviaron {enviados} correo(s) de alerta "
-            f"(A autorizar: {len(pendientes['a_autorizar'])}, Anular: {len(pendientes['anular'])})."
+            f"(Generado: {len(pendientes['generado'])}, P/Autorizar: {len(pendientes['a_autorizar'])}, "
+            f"Autorizado: {len(pendientes['anular'])})."
         ),
     }
 
@@ -1076,9 +1109,14 @@ def historial_alertas(limite=30):
         filas = cx.execute(
             select(log_t).order_by(log_t.c.fecha.desc(), log_t.c.id.desc()).limit(limite)
         ).mappings().all()
+    etiquetas = {
+        'generado': 'Generado (>5 días hábiles)',
+        'a_autorizar': 'P/Autorizar (>5 días hábiles)',
+        'anular': 'Autorizado (>10 días hábiles)',
+    }
     return [{
         'fecha': f['fecha'].strftime('%d/%m/%Y %H:%M') if f['fecha'] else '',
-        'tipo': 'Autorizado (anular)' if f['tipo'] == 'anular' else 'A autorizar (>1 día hábil)',
+        'tipo': etiquetas.get(f['tipo'], f['tipo'] or ''),
         'destinatarios': f['destinatarios'],
         'cantidad': f['cantidad'],
         'enviado_ok': bool(f['enviado_ok']),
@@ -1098,6 +1136,7 @@ def generar_excel_notas(notas):
 
     hf = Font(bold=True, color='FFFFFF', size=11)
     hfill = PatternFill(start_color='1a5f7a', end_color='1a5f7a', fill_type='solid')
+    gen_fill = PatternFill(start_color='e0f2fe', end_color='e0f2fe', fill_type='solid')
     warn_fill = PatternFill(start_color='fff9c4', end_color='fff9c4', fill_type='solid')
     err_fill = PatternFill(start_color='ffcdd2', end_color='ffcdd2', fill_type='solid')
     brd = Border(
@@ -1123,8 +1162,9 @@ def generar_excel_notas(notas):
 
     for row, n in enumerate(notas, 4):
         alerta_txt = (
-            'ANULAR (>2 días hábiles)' if n['alerta'] == 'anular'
-            else 'P/AUTORIZAR (>1 día hábil)' if n['alerta'] == 'a_autorizar'
+            'AUTORIZADO (>10 días hábiles)' if n['alerta'] == 'anular'
+            else 'P/AUTORIZAR (>5 días hábiles)' if n['alerta'] == 'a_autorizar'
+            else 'GENERADO (>5 días hábiles)' if n['alerta'] == 'generado'
             else ''
         )
         vals = [
@@ -1144,6 +1184,9 @@ def generar_excel_notas(notas):
                 elif n['alerta'] == 'a_autorizar':
                     c.fill = warn_fill
                     c.font = Font(bold=True, color='b45309')
+                elif n['alerta'] == 'generado':
+                    c.fill = gen_fill
+                    c.font = Font(bold=True, color='0369a1')
 
     anchos = [16, 16, 16, 22, 13, 26, 24, 10, 20, 50]
     for i, w in enumerate(anchos, 1):

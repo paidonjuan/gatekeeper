@@ -221,6 +221,7 @@ notas_de_pedido = Table(
     Column('datos_extra', Text),
     Column('primera_vez_vista', DateTime, nullable=False, default=ahora_ar),
     Column('ultima_actualizacion', DateTime, nullable=False, default=ahora_ar),
+    Column('ultima_alerta_generado', DateTime),
     Column('ultima_alerta_a_autorizar', DateTime),
     Column('ultima_alerta_anular', DateTime),
 )
@@ -252,8 +253,16 @@ notas_pedido_alertas_log = Table(
 
 
 def crear_tablas():
-    """Crea las tablas que falten (no toca las que ya existen)."""
+    """Crea las tablas que falten (no toca las que ya existen) y agrega columnas nuevas si faltan."""
     metadata.create_all(engine)
+    from sqlalchemy import inspect, text
+    cols = {c['name'] for c in inspect(engine).get_columns('notas_de_pedido')}
+    if 'ultima_alerta_generado' not in cols:
+        with engine.begin() as cx:
+            if ES_SQLITE:
+                cx.execute(text('ALTER TABLE notas_de_pedido ADD COLUMN ultima_alerta_generado DATETIME'))
+            else:
+                cx.execute(text('ALTER TABLE notas_de_pedido ADD COLUMN IF NOT EXISTS ultima_alerta_generado TIMESTAMP'))
 
 
 def a_json(valor):

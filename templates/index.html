@@ -252,6 +252,9 @@ h1 .hl { background:linear-gradient(135deg,var(--accent-1),var(--accent-2)); -we
 .np-kpi:hover { border-color:var(--glass-border-hover); transform:translateY(-2px); }
 .np-kpi .kpi-lbl { font-size:0.78em; color:var(--text-2); margin-bottom:6px; }
 .np-kpi .kpi-val { font-size:1.6em; font-weight:800; font-family:var(--mono); }
+.np-kpi.gen { border-color:rgba(56,189,248,0.38); background:rgba(56,189,248,0.07); }
+.np-kpi.gen .kpi-val { color:#38bdf8; }
+.badge.gen { background:rgba(56,189,248,0.16); color:#38bdf8; border:1px solid rgba(56,189,248,0.32); }
 .np-kpi.warn { border-color:rgba(251,191,36,0.35); background:rgba(251,191,36,0.06); }
 .np-kpi.warn .kpi-val { color:var(--warn); }
 .np-kpi.err { border-color:rgba(251,113,133,0.4); background:rgba(251,113,133,0.07); }
@@ -548,8 +551,9 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 <div class="np-panel-scroll">
                     <div class="np-filters">
                         <button class="np-chip active" data-filtro="todas" onclick="setNpFiltro('todas', this)">Todas</button>
-                        <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ P/AUTORIZAR (&gt;1 día hábil)</button>
-                        <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 AUTORIZADO (&gt;2 días — Anular)</button>
+                        <button class="np-chip" data-filtro="generado" onclick="setNpFiltro('generado', this)">🕐 GENERADO (&gt;5 días)</button>
+                        <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ P/AUTORIZAR (&gt;5 días)</button>
+                        <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 AUTORIZADO (&gt;10 días)</button>
                         <button class="np-chip" data-filtro="sin_obs" onclick="setNpFiltro('sin_obs', this)">📝 Sin observaciones</button>
                         <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, expediente, estado u observaciones..." oninput="filtrarNpLocal()">
                         <span id="npCountBadge" style="font-size:0.78em;color:var(--text-3);font-family:var(--mono);white-space:nowrap;"></span>
@@ -606,7 +610,7 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 <div class="suaf-card">
                     <div class="suaf-title">📬 Destinatarios de alertas (listado único)</div>
                     <div class="c30-motivo" style="margin-bottom:8px;" id="npDestHint">
-                        Separados por coma o salto de línea. Reciben alertas de "A autorizar" (&gt;1 día hábil) y "Autorizado — Anular" (&gt;2 días hábiles).
+                        Separados por coma o salto de línea. Reciben alertas de "Generado" (&gt;5 días hábiles), "P/Autorizar" (&gt;5 días hábiles) y "Autorizado" (&gt;10 días hábiles).
                     </div>
                     <textarea id="npDestinatarios" class="np-textarea" placeholder="correo1@cba.gov.ar, correo2@cba.gov.ar"></textarea>
                     <div style="display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap;">
@@ -1310,8 +1314,9 @@ function _npValorFiltro(n, col) {
         case 'ultimo_cambio': return _soloFecha(n.fecha_ultimo_cambio_estado) || '(Vacío)';
         case 'dias_habiles':  return String(n.dias_habiles ?? 0);
         case 'alerta':
-            return n.alerta === 'anular' ? 'Anular (>2d)'
-                 : n.alerta === 'a_autorizar' ? 'P/Autorizar (>1d)'
+            return n.alerta === 'anular' ? 'Autorizado (>10d)'
+                 : n.alerta === 'a_autorizar' ? 'P/Autorizar (>5d)'
+                 : n.alerta === 'generado' ? 'Generado (>5d)'
                  : 'Sin alerta';
         default: return '';
     }
@@ -1327,7 +1332,7 @@ function _npValorOrden(n, col) {
         case 'observaciones': return n.observaciones || '';
         case 'ultimo_cambio': return _fechaNum(_soloFecha(n.fecha_ultimo_cambio_estado));
         case 'dias_habiles':  return Number(n.dias_habiles ?? 0);
-        case 'alerta':        return n.alerta === 'anular' ? 2 : n.alerta === 'a_autorizar' ? 1 : 0;
+        case 'alerta':        return n.alerta === 'anular' ? 3 : n.alerta === 'a_autorizar' ? 2 : n.alerta === 'generado' ? 1 : 0;
         default: return '';
     }
 }
@@ -1385,7 +1390,8 @@ function limpiarFiltrosColumnas() {
 function _notasBaseFiltradas(excluirCol) {
     const q = (document.getElementById('npBuscar').value || '').trim().toLowerCase();
     let lista = (npDatos && npDatos.notas) ? npDatos.notas.slice() : [];
-    if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
+    if (npFiltro === 'generado') lista = lista.filter(n => n.alerta === 'generado');
+    else if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
     else if (npFiltro === 'anular') lista = lista.filter(n => n.alerta === 'anular');
     else if (npFiltro === 'sin_obs') lista = lista.filter(n => !n.observaciones_completas);
     if (q) {
@@ -1567,12 +1573,16 @@ function renderNpTodo() {
             <div class="kpi-lbl">Total notas registradas</div>
             <div class="kpi-val">${_fmtNum(r.total)}</div>
         </div>
+        <div class="np-kpi gen" onclick="setNpFiltro('generado')">
+            <div class="kpi-lbl">🕐 Generado (&gt;5 días hábiles)</div>
+            <div class="kpi-val">${_fmtNum(r.alerta_generado)}</div>
+        </div>
         <div class="np-kpi warn" onclick="setNpFiltro('a_autorizar')">
-            <div class="kpi-lbl">⚠️ A autorizar (&gt;1 día hábil)</div>
+            <div class="kpi-lbl">⚠️ P/Autorizar (&gt;5 días hábiles)</div>
             <div class="kpi-val">${_fmtNum(r.alerta_a_autorizar)}</div>
         </div>
         <div class="np-kpi err" onclick="setNpFiltro('anular')">
-            <div class="kpi-lbl">🚫 Autorizado (&gt;2 días — Anular)</div>
+            <div class="kpi-lbl">🚫 Autorizado (&gt;10 días hábiles)</div>
             <div class="kpi-val">${_fmtNum(r.alerta_anular)}</div>
         </div>
         <div class="np-kpi info" onclick="setNpFiltro('sin_obs')">
@@ -1655,9 +1665,11 @@ function filtrarNpLocal() {
         ? `<tbody><tr><td colspan="${NP_COLS.length + 1}" style="text-align:center;padding:28px;color:var(--text-3);font-size:0.9em;">No hay notas de pedido para mostrar con estos filtros.</td></tr></tbody>`
         : `<tbody>` + lista.map(n => {
             const badgeAlerta = n.alerta === 'anular'
-                ? '<span class="badge fail">🚫 Anular (&gt;2d)</span>'
+                ? '<span class="badge fail">🚫 Autorizado (&gt;10d)</span>'
                 : n.alerta === 'a_autorizar'
-                ? '<span class="badge warn">⚠️ P/Autorizar (&gt;1d)</span>'
+                ? '<span class="badge warn">⚠️ P/Autorizar (&gt;5d)</span>'
+                : n.alerta === 'generado'
+                ? '<span class="badge gen">🕐 Generado (&gt;5d)</span>'
                 : '<span style="color:var(--text-3)">—</span>';
             const obsTxt = n.observaciones
                 ? _esc(n.observaciones)
@@ -1690,6 +1702,7 @@ function filtrarNpLocal() {
 function renderNpAlertasPreview() {
     const el = document.getElementById('npAlertasPreview');
     const notas = (npDatos && npDatos.notas) || [];
+    const gen = notas.filter(n => n.alerta === 'generado');
     const aAut = notas.filter(n => n.alerta === 'a_autorizar');
     const anular = notas.filter(n => n.alerta === 'anular');
     const bloque = (titulo, lista, cls) => {
@@ -1699,15 +1712,16 @@ function renderNpAlertasPreview() {
             <table class="dtable"><thead><tr><th>N° Nota</th><th>Último cambio</th><th>Días hábiles</th><th>Expediente</th><th>Observaciones</th></tr></thead><tbody>` +
             lista.map(n => `<tr class="np-row" data-nro="${_esc(n.nro_nota)}" onclick="abrirModalDetalleNp(this.dataset.nro)">
                 <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.nro_nota)}</td>
-                <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.fecha_ultimo_cambio_estado)}</td>
+                <td style="font-family:var(--mono);white-space:nowrap">${_esc(_soloFecha(n.fecha_ultimo_cambio_estado) || '—')}</td>
                 <td style="font-family:var(--mono)">${n.dias_habiles}</td>
                 <td style="font-family:var(--mono);white-space:nowrap">${_esc(n.expediente || n.area || '—')}</td>
                 <td><div class="np-obs" title="${_esc(n.observaciones || '')}">${_esc(n.observaciones || '—')}</div></td>
             </tr>`).join('') + `</tbody></table></div>`;
     };
     el.innerHTML =
-        bloque('Notas en "P/AUTORIZAR" hace más de 1 día hábil', aAut, 'warn') +
-        bloque('Notas en "AUTORIZADO" hace más de 2 días hábiles (ANULAR)', anular, 'fail');
+        bloque('Notas en "GENERADO" hace más de 5 días hábiles', gen, 'gen') +
+        bloque('Notas en "P/AUTORIZAR" hace más de 5 días hábiles', aAut, 'warn') +
+        bloque('Notas en "AUTORIZADO" hace más de 10 días hábiles', anular, 'fail');
 }
 
 function handleDropNp(ev) {
@@ -1822,9 +1836,11 @@ function abrirModalDetalleNp(nro) {
     const n = (npDatos && npDatos.notas || []).find(x => x.nro_nota === nro);
     if (!n) return;
     const alertaHtml = n.alerta === 'anular'
-        ? '<span class="badge fail">🚫 Anular (&gt;2 días hábiles)</span>'
+        ? '<span class="badge fail">🚫 Autorizado (&gt;10 días hábiles)</span>'
         : n.alerta === 'a_autorizar'
-        ? '<span class="badge warn">⚠️ P/Autorizar (&gt;1 día hábil)</span>'
+        ? '<span class="badge warn">⚠️ P/Autorizar (&gt;5 días hábiles)</span>'
+        : n.alerta === 'generado'
+        ? '<span class="badge gen">🕐 Generado (&gt;5 días hábiles)</span>'
         : '<span class="badge ok">Sin alerta</span>';
     const obsHtml = n.observaciones
         ? _esc(n.observaciones)
