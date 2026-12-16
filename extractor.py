@@ -558,7 +558,7 @@ def validar_contenido_justificacion(texto):
     elementos = {
         "titulo_informe": bool(re.search(r'INFORME\s*DE\s*GASTO|JUSTIFICACI[OÓ]N|INFORME', texto_upper)),
         "proveedor": bool(re.search(r'PROVEEDOR[:\s]', texto_upper)),
-        "cuit": bool(re.search(r'CUIT[:\s]*\d{2}[-]?\d{8}[-]?\d{1}', texto)),
+        "cuit": bool(re.search(r'CUIT[^\d\n]{0,25}?\d{2}[-]?\d{8}[-]?\d{1}', texto)),
         "monto": bool(re.search(r'MONTO\s*TOTAL|IMPORTE|VALOR', texto_upper)),
         "justificacion_legal": bool(re.search(r'LEY\s*\d+|ART[ÍI]CULO|CONTRATACI[OÓ]N\s*DIRECTA|R[ÉE]GIMEN', texto_upper)),
         "gobierno": bool(re.search(r'GOBIERNO|PROVINCIA|MINISTERIO|SUBSECRETAR[ÍI]A|VIALIDAD|DIRECCI[OÓ]N\s+PROVINCIAL', texto_upper)),
@@ -812,7 +812,8 @@ def extraer_datos_justificacion(texto, filename=None):
         "tiene_firma_digital": False, "info_firma": None
     }
 
-    match = re.search(r'CUIT[):\s]*(\d{2}[-]?\d{8}[-]?\d{1})', texto)
+    # Acepta "CUIT: 30-...", "CUIT PROVEEDOR: 30-..." y similares (hasta 25 caracteres no numéricos)
+    match = re.search(r'CUIT[^\d\n]{0,25}?(\d{2}[-]?\d{8}[-]?\d{1})', texto)
     if match:
         datos["cuit"] = normalizar_cuit(match.group(1))
 
@@ -823,7 +824,7 @@ def extraer_datos_justificacion(texto, filename=None):
     # N° de comprobante referenciado
     # Maneja: "Factura N° 114-105552", "Factura N.° 00005-00000065", "Factura: 00005-00000065"
     match = re.search(
-        r'Factura\s*(?:N\.?[°º]?)?\s*[:\s]\s*([\d]{1,5}[-][\d]{1,8})',
+        r'Factura(?:\s+(?-i:[A-C]))?\s*(?:N\.?[°ºª]?)?\s*[:\s]\s*([\d]{1,5}[-][\d]{1,8})',
         texto, re.IGNORECASE
     )
     if match:
