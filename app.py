@@ -1388,6 +1388,49 @@ def api_notas_config():
         return jsonify({'error': str(e)}), 400
 
 
+@app.route('/api/notas-pedido/solicitantes', methods=['GET', 'POST'])
+@auth.solo_admin
+def api_notas_solicitantes():
+    """Consulta o actualiza el padrón de personas creadoras de notas (solo admin)."""
+    if request.method == 'GET':
+        return jsonify({'solicitantes': np_mod.listar_solicitantes()})
+    payload = request.get_json(silent=True) or {}
+    items = payload.get('solicitantes', payload)
+    try:
+        filas = np_mod.guardar_solicitantes(items, auth.usuario_actual())
+        return jsonify({'ok': True, 'guardados': len(filas), 'solicitantes': filas})
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/notas-pedido/solicitantes/<cuit>', methods=['DELETE'])
+@auth.solo_admin
+def api_notas_solicitante_eliminar(cuit):
+    """Elimina un contacto del padrón por CUIT (solo admin)."""
+    try:
+        eliminado = np_mod.eliminar_solicitante(cuit, auth.usuario_actual())
+        return jsonify({'ok': True, 'cuit': eliminado})
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/notas-pedido/solicitantes/importar', methods=['POST'])
+@auth.solo_admin
+def api_notas_solicitantes_importar():
+    """Importa contactos al padrón desde un Excel/CSV (solo admin)."""
+    archivo = request.files.get('archivo')
+    if not archivo or not archivo.filename:
+        return jsonify({'error': 'No se envió ningún archivo.'}), 400
+    nombre = secure_filename(archivo.filename) or archivo.filename
+    if not nombre.lower().endswith(('.csv', '.xlsx', '.xls')):
+        return jsonify({'error': 'El archivo debe ser .xls, .xlsx o .csv.'}), 400
+    try:
+        cant = np_mod.importar_solicitantes_archivo(archivo.stream, nombre, auth.usuario_actual())
+        return jsonify({'ok': True, 'guardados': cant})
+    except np_mod.ErrorNotasPedido as e:
+        return jsonify({'error': str(e)}), 400
+
+
 @app.route('/api/notas-pedido/alertas/enviar', methods=['POST'])
 def api_notas_enviar_alertas():
     """Evalúa y envía alertas por mail (>5 días 'Generado', >5 días 'P/Autorizar' y >10 días 'Autorizado')."""
@@ -1429,6 +1472,10 @@ try:
     np_mod.sanear_observaciones_banner()
 except Exception as _e:
     logger.error(f"No se pudieron sanear observaciones de banner SUAF: {_e}", exc_info=True)
+try:
+    np_mod.sembrar_solicitante_inicial()
+except Exception as _e:
+    logger.error(f"No se pudo sembrar contacto inicial del padrón: {_e}", exc_info=True)
 
 
 if __name__ == '__main__':

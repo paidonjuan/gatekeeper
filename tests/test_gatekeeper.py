@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from openpyxl import load_workbook
+from sqlalchemy import inspect, select, text
 
 # Asegurar que la raíz del proyecto esté en sys.path y usar SQLite temporal.
 _ROOT = str(Path(__file__).resolve().parent.parent)
@@ -24,6 +25,7 @@ if _ROOT not in sys.path:
 
 _TMP_DIR = tempfile.mkdtemp(prefix='gatekeeper_test_')
 os.environ['DATABASE_URL'] = f"sqlite:///{os.path.join(_TMP_DIR, 'test.db')}"
+os.environ['PADRON_DATABASE_URL'] = f"sqlite:///{os.path.join(_TMP_DIR, 'padron_test.db')}"
 os.environ['SECRET_KEY'] = 'clave-de-prueba-para-tests-unitarios'
 
 import app as gk_app  # noqa: E402
@@ -94,6 +96,8 @@ class TestGatekeeper(unittest.TestCase):
                 db.topes_cargo, db.facturas_firmadas, db.auditorias, db.usuarios,
             ):
                 cx.execute(tabla.delete())
+        with db.padron_engine.begin() as cx:
+            cx.execute(db.solicitantes_notas.delete())
         with auth._fallidos_lock:
             auth._fallidos.clear()
             auth._fallidos_ip.clear()
@@ -460,6 +464,62 @@ class TestGatekeeper(unittest.TestCase):
         self.assertEqual(r3['enviados'], 3)
         self.assertEqual(len(np_mod.historial_alertas()), 6)
 
+    def test_solicitantes_notas_se_relacionan_por_cuit(self):
+        np_mod.sincronizar_notas([
+            {'nro_nota': 'NP-CUIT', 'estado': 'Generado', 'solicitante_cuit': '20-12345678-9'},
+            {'nro_nota': 'NP-SIN-CONTACTO', 'estado': 'Generado', 'solicitante_cuit': '27-12345678-6'},
+        ], origen='bot')
+        filas = np_mod.guardar_solicitantes([{
+            'cuit': '20-12345678-9',
+            'dni': '12.345.678',
+            'nombre': 'Ana',
+            'apellido': 'Pérez',
+            'mail': 'ANA@EXAMPLE.COM',
+        }], 'admin')
+
+        self.assertEqual(filas[0], {
+            'cuit': '20123456789', 'dni': '12345678', 'nombre': 'Ana',
+            'apellido': 'Pérez', 'mail': 'ana@example.com',
+        })
+        destinatarios = np_mod.notas_con_destinatario()
+        self.assertEqual(len(destinatarios), 1)
+        self.assertEqual(destinatarios[0]['nro_nota'], 'NP-CUIT')
+        self.assertEqual(destinatarios[0]['mail'], 'ana@example.com')
+
+        actualizadas = np_mod.sincronizar_notas([
+            {'nro_nota': 'NP-CUIT', 'estado': 'A autorizar', 'solicitante_cuit': '20123456789'},
+        ], origen='bot')
+        self.assertEqual(actualizadas['actualizadas'], 1)
+        self.assertEqual(np_mod.notas_con_destinatario()[0]['estado'], 'A autorizar')
+
+        with self.assertRaises(np_mod.ErrorNotasPedido):
+            np_mod.guardar_solicitantes([{
+                'cuit': '20-12345678-9', 'dni': '1', 'nombre': 'Ana',
+                'apellido': 'Pérez', 'mail': 'no-es-mail',
+            }], 'admin')
+
+    def test_padron_esta_separado_y_migra_la_tabla_anterior(self):
+        self.assertNotEqual(db.URL, db.PADRON_URL)
+        with db.engine.begin() as cx:
+            cx.execute(text(
+                'CREATE TABLE solicitantes_notas '
+                '(cuit VARCHAR(11) PRIMARY KEY, dni VARCHAR(8), nombre VARCHAR(120) NOT NULL, '
+                'apellido VARCHAR(120) NOT NULL, mail VARCHAR(254) NOT NULL)'
+            ))
+            cx.execute(text(
+                "INSERT INTO solicitantes_notas VALUES "
+                "('20123456789', '12345678', 'Ana', 'Pérez', 'ana@example.com')"
+            ))
+
+        db.crear_tablas()
+
+        self.assertFalse(inspect(db.engine).has_table('solicitantes_notas'))
+        with db.padron_engine.connect() as cx:
+            contacto = cx.execute(
+                select(db.solicitantes_notas).where(db.solicitantes_notas.c.cuit == '20123456789')
+            ).mappings().one()
+        self.assertEqual(contacto['mail'], 'ana@example.com')
+
     def test_notas_pedido_api_bot_token_y_pantalla(self):
         client = gk_app.app.test_client()
         with mock.patch.dict(os.environ, {'BOT_API_KEY': 'secreto-bot-123'}):
@@ -471,11 +531,24 @@ class TestGatekeeper(unittest.TestCase):
             # Bot con token válido sincroniza JSON sin login ni CSRF
             r_sync = client.post(
                 '/api/notas-pedido/sync',
-                json={'notas': [{'nro_nota': 'NP-500', 'estado': 'A autorizar', 'area': 'Sistemas'}]},
+                json={'notas': [{
+                    'nro_nota': 'NP-500', 'estado': 'A autorizar', 'area': 'Sistemas',
+                    'solicitante_cuit': '20-12345678-9',
+                }]},
                 headers={'X-Bot-Token': 'secreto-bot-123'},
             )
             self.assertEqual(r_sync.status_code, 200)
             self.assertEqual(r_sync.get_json()['sync']['nuevas'], 1)
+            self.assertEqual(
+                np_mod.notas_con_destinatario(),
+                [],
+            )
+            with db.engine.connect() as cx:
+                cuit_nota = cx.execute(
+                    select(db.notas_de_pedido.c.solicitante_cuit)
+                    .where(db.notas_de_pedido.c.nro_nota == 'NP-500')
+                ).scalar_one()
+            self.assertEqual(cuit_nota, '20123456789')
 
             # Bot consulta pendientes y sube observaciones
             r_pend = client.get(
@@ -503,6 +576,13 @@ class TestGatekeeper(unittest.TestCase):
                 403,
             )
             self.assertEqual(
+                client.get(
+                    '/api/notas-pedido/solicitantes',
+                    headers={'X-Bot-Token': 'secreto-bot-123'},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
                 client.get('/api/historial', headers={'X-Bot-Token': 'secreto-bot-123'}).status_code,
                 401,
             )
@@ -519,6 +599,57 @@ class TestGatekeeper(unittest.TestCase):
             headers={'X-CSRF-Token': csrf},
         )
         self.assertEqual(r_cfg.status_code, 200)
+
+        r_solicitante = client.post(
+            '/api/notas-pedido/solicitantes',
+            json={'cuit': '20-12345678-9', 'dni': '12345678', 'nombre': 'Ana',
+                  'apellido': 'Pérez', 'mail': 'ana@example.com'},
+            headers={'X-CSRF-Token': csrf},
+        )
+        self.assertEqual(r_solicitante.status_code, 200)
+        self.assertEqual(
+            client.get('/api/notas-pedido/solicitantes').get_json()['solicitantes'][0]['cuit'],
+            '20123456789',
+        )
+
+        # Eliminar solicitante (solo admin)
+        r_del = client.delete(
+            '/api/notas-pedido/solicitantes/20-12345678-9',
+            headers={'X-CSRF-Token': csrf},
+        )
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(client.get('/api/notas-pedido/solicitantes').get_json()['solicitantes'], [])
+
+        # Importar CSV al padrón y verificar contacto inicial
+        csv_padron = io.BytesIO(
+            'CUIT;DNI;Nombre;Apellido;Mail\n27-30111222-3;30111222;Laura;Gomez;laura@cba.gov.ar\n'.encode('utf-8')
+        )
+        r_imp = client.post(
+            '/api/notas-pedido/solicitantes/importar',
+            data={'archivo': (csv_padron, 'padron.csv')},
+            headers={'X-CSRF-Token': csrf},
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(r_imp.status_code, 200)
+        self.assertEqual(r_imp.get_json()['guardados'], 1)
+
+        self.assertTrue(np_mod.sembrar_solicitante_inicial())
+        self.assertFalse(np_mod.sembrar_solicitante_inicial())  # idempotente
+        cuits = {s['cuit']: s for s in np_mod.listar_solicitantes()}
+        self.assertIn('20389871258', cuits)
+        self.assertEqual(cuits['20389871258']['mail'], 'santiapostoli95@gmail.com')
+
+        self.assertIn('npTabSolicitantes', html)
+        self.assertIn('np-tp-solicitantes', html)
+
+        # Usuario no administrador recibe 403 en DELETE e importar
+        auth.crear_usuario('lector', 'Lector', 'Clave1234', es_admin=False)
+        c_lector = gk_app.app.test_client()
+        csrf_l = _login_cliente(c_lector, usuario='lector', clave='Clave1234', es_admin=False)
+        self.assertEqual(
+            c_lector.delete('/api/notas-pedido/solicitantes/20389871258', headers={'X-CSRF-Token': csrf_l}).status_code,
+            403,
+        )
 
         r_xls = client.get('/api/notas-pedido/exportar')
         self.assertEqual(r_xls.status_code, 200)

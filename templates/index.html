@@ -543,6 +543,7 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 <button class="tab active" onclick="switchNpTab('lista', this)">📋 Tablero y seguimiento</button>
                 <button class="tab" onclick="switchNpTab('sync', this)">🤖 Carga / Bot SUAF</button>
                 <button class="tab" onclick="switchNpTab('alertas', this)">📧 Alertas por mail</button>
+                <button class="tab" id="npTabSolicitantes" style="display:none;" onclick="switchNpTab('solicitantes', this)">👥 Padrón responsables</button>
             </div>
 
             <!-- NP TAB 1: TABLERO -->
@@ -622,6 +623,30 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                 </div>
                 <div id="npAlertasPreview" style="margin-top:16px;"></div>
                 <div id="npAlertasHist" style="margin-top:20px;"></div>
+            </div>
+
+            <!-- NP TAB 4: PADRÓN DE RESPONSABLES (SOLO ADMIN) -->
+            <div class="tab-panel" id="np-tp-solicitantes">
+                <div class="suaf-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                        <div>
+                            <div class="suaf-title" style="margin-bottom:4px;">👥 Padrón de responsables (solo administradores)</div>
+                            <div class="c30-motivo">Base de contactos (CUIT, DNI, Nombre, Apellido y Mail) para vincular quién cargó cada Nota de Pedido y enviar alertas personalizadas.</div>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                            <input type="file" id="npSolFileInput" accept=".xls,.xlsx,.csv" style="display:none;" onchange="importarNpSolicitantes(this.files[0]);this.value='';">
+                            <button class="btn btn-primary" style="padding:8px 14px;font-size:0.84em;" onclick="abrirModalSolicitante()">+ Agregar persona</button>
+                            <button class="tope-btn" style="padding:8px 12px;font-size:0.82em;" onclick="document.getElementById('npSolFileInput').click()">📥 Importar Excel/CSV</button>
+                            <button class="tope-btn" style="padding:8px 10px;font-size:0.82em;" onclick="cargarNpSolicitantes()">🔄 Actualizar</button>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap;">
+                        <input class="np-input" id="npSolBuscar" placeholder="Buscar por CUIT, DNI, nombre, apellido o mail..." oninput="renderNpSolicitantes()">
+                        <span id="npSolCount" style="font-size:0.8em;color:var(--text-3);font-family:var(--mono);white-space:nowrap;"></span>
+                    </div>
+                    <div id="npSolMsg" class="c30-msg" style="margin-top:8px;"></div>
+                </div>
+                <div id="npSolTablaWrap" class="np-table-wrap" style="max-height:58vh;"></div>
             </div>
         </div>
     </div>
@@ -1543,6 +1568,7 @@ function switchNpTab(tab, el) {
     el.classList.add('active');
     document.getElementById('np-tp-' + tab).classList.add('active');
     if (tab === 'alertas') cargarNpAlertasHistorial();
+    if (tab === 'solicitantes') cargarNpSolicitantes();
 }
 
 function setNpFiltro(filtro, btn) {
@@ -1620,6 +1646,8 @@ function renderNpTodo() {
     const destArea = document.getElementById('npDestinatarios');
     destArea.value = (npDatos.destinatarios || []).join(', ');
     const puede = Boolean(npDatos.puede_editar_config);
+    const tabSol = document.getElementById('npTabSolicitantes');
+    if (tabSol) tabSol.style.display = puede ? '' : 'none';
     destArea.disabled = !puede;
     document.getElementById('btnGuardarDest').style.display = puede ? 'inline-flex' : 'none';
     if (!puede) {
@@ -1926,6 +1954,158 @@ async function abrirModalHistNp(nro) {
               </tr>`).join('') + `</tbody></table>`;
     } catch (e) {
         document.getElementById('npModalCuerpo').innerHTML = '<div class="suaf-msg-err">No se pudo cargar el historial.</div>';
+    }
+}
+
+let npSolicitantes = [];
+
+function _fmtCuit(c) {
+    const d = String(c || '').replace(/\D/g, '');
+    return d.length === 11 ? `${d.slice(0,2)}-${d.slice(2,10)}-${d.slice(10)}` : (c || '—');
+}
+
+async function cargarNpSolicitantes() {
+    const wrap = document.getElementById('npSolTablaWrap');
+    if (!wrap) return;
+    wrap.innerHTML = '<div style="padding:18px;color:var(--text-3);font-size:0.88em;">Cargando padrón...</div>';
+    try {
+        const resp = await fetch('/api/notas-pedido/solicitantes');
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'No se pudo cargar el padrón.');
+        npSolicitantes = data.solicitantes || [];
+        renderNpSolicitantes();
+    } catch (e) {
+        wrap.innerHTML = `<div class="suaf-msg-err">${_esc(e.message)}</div>`;
+    }
+}
+
+function renderNpSolicitantes() {
+    const wrap = document.getElementById('npSolTablaWrap');
+    const q = (document.getElementById('npSolBuscar')?.value || '').trim().toLowerCase();
+    const lista = npSolicitantes.filter(s => {
+        if (!q) return true;
+        return [s.cuit, _fmtCuit(s.cuit), s.dni, s.nombre, s.apellido, s.mail]
+            .some(v => String(v || '').toLowerCase().includes(q));
+    });
+    const cnt = document.getElementById('npSolCount');
+    if (cnt) cnt.textContent = `${lista.length} / ${npSolicitantes.length} registros`;
+
+    if (!lista.length) {
+        wrap.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-3);font-size:0.88em;">No hay personas cargadas con ese filtro.</div>';
+        return;
+    }
+    wrap.innerHTML = `<table class="dtable np-table">
+        <thead><tr>
+            <th>CUIT</th><th>DNI</th><th>Apellido</th><th>Nombre</th><th>Mail</th><th style="width:110px;">Acciones</th>
+        </tr></thead>
+        <tbody>` + lista.map(s => `<tr>
+            <td style="font-family:var(--mono);font-weight:600;white-space:nowrap;">${_esc(_fmtCuit(s.cuit))}</td>
+            <td style="font-family:var(--mono);white-space:nowrap;">${_esc(s.dni || '—')}</td>
+            <td>${_esc(s.apellido)}</td>
+            <td>${_esc(s.nombre)}</td>
+            <td style="font-family:var(--mono);font-size:0.85em;">${_esc(s.mail)}</td>
+            <td style="white-space:nowrap;">
+                <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;" title="Editar" onclick="abrirModalSolicitante('${_esc(s.cuit)}')">✏️</button>
+                <button class="tope-btn" style="padding:4px 8px;font-size:0.78em;color:var(--error);" title="Eliminar" onclick="eliminarNpSolicitante('${_esc(s.cuit)}')">🗑️</button>
+            </td>
+        </tr>`).join('') + `</tbody></table>`;
+}
+
+function abrirModalSolicitante(cuitEdit) {
+    const actual = cuitEdit ? npSolicitantes.find(s => s.cuit === cuitEdit) : null;
+    document.getElementById('npModalTitulo').textContent = actual ? `Editar responsable · ${_fmtCuit(actual.cuit)}` : 'Agregar responsable al padrón';
+    document.getElementById('npModalCuerpo').innerHTML = `
+        <div class="np-det-grid">
+            <div class="np-det-item">
+                <div class="np-det-lbl">CUIT (11 dígitos) *</div>
+                <input id="solCuit" class="np-input" style="width:100%;font-family:var(--mono);" placeholder="20-38987125-8" value="${_esc(actual ? _fmtCuit(actual.cuit) : '')}" ${actual ? 'readonly title="El CUIT es la clave única"' : ''}>
+            </div>
+            <div class="np-det-item">
+                <div class="np-det-lbl">DNI (7 u 8 dígitos)</div>
+                <input id="solDni" class="np-input" style="width:100%;font-family:var(--mono);" placeholder="38987125" value="${_esc(actual?.dni || '')}">
+            </div>
+            <div class="np-det-item">
+                <div class="np-det-lbl">Nombre *</div>
+                <input id="solNombre" class="np-input" style="width:100%;" placeholder="Santiago" value="${_esc(actual?.nombre || '')}">
+            </div>
+            <div class="np-det-item">
+                <div class="np-det-lbl">Apellido *</div>
+                <input id="solApellido" class="np-input" style="width:100%;" placeholder="Apostoli" value="${_esc(actual?.apellido || '')}">
+            </div>
+        </div>
+        <div class="np-det-item" style="margin-top:8px;">
+            <div class="np-det-lbl">Mail *</div>
+            <input id="solMail" type="email" class="np-input" style="width:100%;" placeholder="nombre@correo.com" value="${_esc(actual?.mail || '')}">
+        </div>
+        <div id="npSolModalMsg" class="c30-msg" style="margin-top:8px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+            <button class="btn btn-ghost" style="padding:8px 16px;" onclick="cerrarNpModal()">Cancelar</button>
+            <button class="btn btn-primary" style="padding:8px 18px;" onclick="guardarNpSolicitante()">💾 Guardar</button>
+        </div>`;
+    document.getElementById('npModal').classList.add('open');
+}
+
+async function guardarNpSolicitante() {
+    const msg = document.getElementById('npSolModalMsg');
+    msg.textContent = '';
+    const payload = {
+        cuit: document.getElementById('solCuit').value,
+        dni: document.getElementById('solDni').value,
+        nombre: document.getElementById('solNombre').value,
+        apellido: document.getElementById('solApellido').value,
+        mail: document.getElementById('solMail').value,
+    };
+    try {
+        const resp = await fetch('/api/notas-pedido/solicitantes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudo guardar.');
+        cerrarNpModal();
+        const topMsg = document.getElementById('npSolMsg');
+        if (topMsg) { topMsg.style.color = 'var(--success)'; topMsg.textContent = 'Registro guardado correctamente.'; }
+        await cargarNpSolicitantes();
+    } catch (e) {
+        msg.style.color = 'var(--error)';
+        msg.textContent = e.message;
+    }
+}
+
+async function eliminarNpSolicitante(cuit) {
+    const s = npSolicitantes.find(x => x.cuit === cuit);
+    const label = s ? `${s.apellido}, ${s.nombre} (${_fmtCuit(cuit)})` : _fmtCuit(cuit);
+    if (!confirm(`¿Eliminar del padrón a ${label}?`)) return;
+    const topMsg = document.getElementById('npSolMsg');
+    try {
+        const resp = await fetch('/api/notas-pedido/solicitantes/' + encodeURIComponent(cuit), { method: 'DELETE' });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudo eliminar.');
+        if (topMsg) { topMsg.style.color = 'var(--success)'; topMsg.textContent = `Eliminado: ${label}.`; }
+        await cargarNpSolicitantes();
+    } catch (e) {
+        if (topMsg) { topMsg.style.color = 'var(--error)'; topMsg.textContent = e.message; }
+    }
+}
+
+async function importarNpSolicitantes(file) {
+    if (!file) return;
+    const topMsg = document.getElementById('npSolMsg');
+    topMsg.style.color = 'var(--text-2)';
+    topMsg.textContent = 'Importando archivo...';
+    const fd = new FormData();
+    fd.append('archivo', file);
+    try {
+        const resp = await fetch('/api/notas-pedido/solicitantes/importar', { method: 'POST', body: fd });
+        const j = await resp.json();
+        if (!resp.ok) throw new Error(j.error || 'No se pudo importar el archivo.');
+        topMsg.style.color = 'var(--success)';
+        topMsg.textContent = `Se importaron/actualizaron ${j.guardados} registro(s).`;
+        await cargarNpSolicitantes();
+    } catch (e) {
+        topMsg.style.color = 'var(--error)';
+        topMsg.textContent = e.message;
     }
 }
 

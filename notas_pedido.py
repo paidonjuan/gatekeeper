@@ -27,6 +27,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 import db
 from extractor import normalizar_monto
@@ -37,6 +38,7 @@ logger = logging.getLogger('gatekeeper.notas_pedido')
 CLAVE_DESTINATARIOS = 'np_destinatarios_alerta'
 CLAVE_ULTIMA_SYNC = 'np_ultima_sync'
 CLAVE_REENCOLAR_BANNER = 'np_reencolar_banner_v1'
+CLAVE_PADRON_INICIAL = 'np_padron_inicial_v1'
 
 DIAS_ALERTA_GENERADO = 5.0
 DIAS_ALERTA_A_AUTORIZAR = 5.0
@@ -89,6 +91,26 @@ def es_banner_suaf(texto):
 
 class ErrorNotasPedido(Exception):
     """Error de validación de archivo o datos de Notas de Pedido."""
+
+
+def normalizar_cuit(valor):
+    """Devuelve CUIT como 11 dígitos, o None cuando está vacío."""
+    digitos = re.sub(r'[\s.-]', '', str(valor or ''))
+    if not digitos:
+        return None
+    if not digitos.isdigit() or len(digitos) != 11:
+        raise ErrorNotasPedido('El CUIT del solicitante debe tener 11 dígitos.')
+    return digitos
+
+
+def _normalizar_dni(valor):
+    """Devuelve DNI como dígitos, o None cuando está vacío."""
+    digitos = re.sub(r'[\s.-]', '', str(valor or ''))
+    if not digitos:
+        return None
+    if not digitos.isdigit() or not 7 <= len(digitos) <= 8:
+        raise ErrorNotasPedido('El DNI debe tener 7 u 8 dígitos.')
+    return digitos
 
 
 # ============================================================
@@ -220,6 +242,10 @@ _SINONIMOS_COLUMNAS = {
         'direccion', 'sector',
     },
     'solicitante': {'solicitante', 'usuario', 'usuario_solicitante', 'usuario_alta', 'agente', 'responsable'},
+    'solicitante_cuit': {
+        'solicitante_cuit', 'cuit_solicitante', 'cuit_creador', 'cuit_usuario',
+        'cuit_usuario_alta', 'cuit_agente',
+    },
     'descripcion': {'descripcion', 'concepto', 'objeto', 'detalle', 'asunto', 'motivo', 'glosa'},
     'importe': {
         'importe', 'monto', 'total', 'importe_total', 'monto_total', 'monto_estimado',
@@ -333,6 +359,7 @@ def _fila_a_nota(encabezados, valores, mapa):
         'fecha_estado': _val('fecha_estado'),
         'area': _val('area'),
         'solicitante': _val('solicitante'),
+        'solicitante_cuit': _val('solicitante_cuit'),
         'descripcion': _val('descripcion'),
         'importe': importe,
         'expediente': _val('expediente'),
@@ -530,6 +557,7 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     'fecha_nota': str(n.get('fecha_nota') or ''),
                     'area': str(n.get('area') or ''),
                     'solicitante': str(n.get('solicitante') or ''),
+                    'solicitante_cuit': normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None,
                     'descripcion': str(n.get('descripcion') or ''),
                     'importe': importe_nuevo,
                     'expediente': str(n.get('expediente') or ''),
@@ -555,6 +583,9 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     v = str(n.get(campo) or '').strip()
                     if v and (prev.get(campo) or '') != v:
                         valores[campo] = v
+                cuit_solicitante = normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None
+                if cuit_solicitante and prev.get('solicitante_cuit') != cuit_solicitante:
+                    valores['solicitante_cuit'] = cuit_solicitante
                 if importe_nuevo is not None and prev.get('importe') != importe_nuevo:
                     valores['importe'] = importe_nuevo
                 if extra_json is not None and prev.get('datos_extra') != extra_json:
@@ -884,6 +915,207 @@ def guardar_destinatarios(texto, usuario):
         _guardar_sistema(cx, CLAVE_DESTINATARIOS, ', '.join(lista))
     logger.info('%s actualizó destinatarios de alertas NP (%d correos)', usuario, len(lista))
     return lista
+
+
+def _validar_solicitante(item):
+    if not isinstance(item, dict):
+        raise ErrorNotasPedido('Cada solicitante debe ser un objeto.')
+    cuit = normalizar_cuit(item.get('cuit'))
+    if not cuit:
+        raise ErrorNotasPedido('Falta el CUIT del solicitante.')
+    dni = _normalizar_dni(item.get('dni'))
+    nombre = str(item.get('nombre') or '').strip()
+    apellido = str(item.get('apellido') or '').strip()
+    mail = str(item.get('mail') or '').strip().lower()
+    if not nombre or not apellido:
+        raise ErrorNotasPedido('El nombre y el apellido del solicitante son obligatorios.')
+    if len(nombre) > 120 or len(apellido) > 120:
+        raise ErrorNotasPedido('El nombre y el apellido no pueden superar 120 caracteres.')
+    if len(mail) > 254 or not _RE_EMAIL.match(mail):
+        raise ErrorNotasPedido('La dirección de mail del solicitante no es válida.')
+    return {'cuit': cuit, 'dni': dni, 'nombre': nombre, 'apellido': apellido, 'mail': mail}
+
+
+def guardar_solicitantes(solicitantes, usuario):
+    """Crea o actualiza solicitantes por CUIT; acepta un objeto o una lista."""
+    if isinstance(solicitantes, dict):
+        solicitantes = [solicitantes]
+    if not isinstance(solicitantes, list) or not solicitantes:
+        raise ErrorNotasPedido('Enviá un solicitante o una lista de solicitantes.')
+    filas = [_validar_solicitante(item) for item in solicitantes]
+    t = db.solicitantes_notas
+    try:
+        with db.padron_engine.begin() as cx:
+            for fila in filas:
+                stmt = db.dialect_insert(cx, t).values(**fila).on_conflict_do_update(
+                    index_elements=['cuit'],
+                    set_={k: v for k, v in fila.items() if k != 'cuit'},
+                )
+                cx.execute(stmt)
+    except IntegrityError as e:
+        raise ErrorNotasPedido('El DNI ya está registrado con otro CUIT.') from e
+    logger.info('%s guardó %d solicitante/s de Notas de Pedido', usuario, len(filas))
+    return filas
+
+
+def listar_solicitantes():
+    with db.padron_engine.connect() as cx:
+        filas = cx.execute(
+            select(db.solicitantes_notas).order_by(
+                db.solicitantes_notas.c.apellido, db.solicitantes_notas.c.nombre
+            )
+        ).mappings().all()
+    return [dict(fila) for fila in filas]
+
+
+def eliminar_solicitante(cuit, usuario):
+    """Elimina un solicitante del padrón por CUIT."""
+    cuit_norm = normalizar_cuit(cuit)
+    if not cuit_norm:
+        raise ErrorNotasPedido('CUIT inválido.')
+    t = db.solicitantes_notas
+    with db.padron_engine.begin() as cx:
+        res = cx.execute(t.delete().where(t.c.cuit == cuit_norm))
+    if not res.rowcount:
+        raise ErrorNotasPedido(f'No se encontró un contacto con CUIT {cuit_norm}.')
+    logger.info('%s eliminó solicitante CUIT %s', usuario, cuit_norm)
+    return cuit_norm
+
+
+def sembrar_solicitante_inicial():
+    """Carga el contacto inicial del padrón una sola vez (si aún no se sembró)."""
+    with db.engine.begin() as cx:
+        ya = cx.execute(
+            select(db.sistema.c.valor).where(db.sistema.c.clave == CLAVE_PADRON_INICIAL)
+        ).first()
+        if ya is not None:
+            return False
+        _guardar_sistema(cx, CLAVE_PADRON_INICIAL, '1')
+    guardar_solicitantes([{
+        'cuit': '20389871258',
+        'dni': '38987125',
+        'nombre': 'Santiago',
+        'apellido': 'Apostoli',
+        'mail': 'santiapostoli95@gmail.com',
+    }], usuario='sistema_inicial')
+    return True
+
+
+def importar_solicitantes_archivo(fuente, nombre_archivo, usuario):
+    """Importa solicitantes desde un archivo .xlsx, .xls o .csv con columnas CUIT, DNI, Nombre, Apellido y Mail."""
+    nombre_lower = (nombre_archivo or '').lower()
+    raw = bytes(fuente) if isinstance(fuente, (bytes, bytearray)) else fuente.read()
+    if not raw:
+        raise ErrorNotasPedido('El archivo está vacío.')
+
+    alias = {
+        'cuit': {'cuit', 'cuil', 'cuit_cuil'},
+        'dni': {'dni', 'documento', 'nro_documento'},
+        'nombre': {'nombre', 'nombres'},
+        'apellido': {'apellido', 'apellidos'},
+        'mail': {'mail', 'email', 'correo', 'e_mail'},
+    }
+
+    def _buscar_enc_padron(lista_filas):
+        for i, fila in enumerate(lista_filas[:20]):
+            norm = [_norm_clave_col(c) for c in (fila or [])]
+            m = {}
+            for campo, sin in alias.items():
+                for j, col in enumerate(norm):
+                    if col in sin and campo not in m:
+                        m[campo] = j
+                        break
+            if 'cuit' in m and 'mail' in m and ('nombre' in m or 'apellido' in m):
+                return i, m
+        return None, {}
+
+    if raw[:4] == b'PK\x03\x04' or (nombre_lower.endswith('.xlsx') and raw[:4] != b'\xd0\xcf\x11\xe0'):
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+        ws = wb.active
+        filas = list(ws.iter_rows(values_only=True))
+        wb.close()
+        idx_enc, mapa = _buscar_enc_padron(filas)
+    elif raw[:4] == b'\xd0\xcf\x11\xe0' or nombre_lower.endswith('.xls'):
+        filas = _leer_filas_xls(raw)
+        idx_enc, mapa = _buscar_enc_padron(filas)
+    else:
+        texto = None
+        for enc in ('utf-8-sig', 'cp1252', 'latin-1'):
+            try:
+                texto = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if texto is None:
+            raise ErrorNotasPedido('No se pudo leer la codificación del archivo CSV.')
+        filas, idx_enc, mapa = [], None, {}
+        for delim in (',', ';', '\t'):
+            cand = list(csv.reader(io.StringIO(texto), delimiter=delim))
+            idx_enc, mapa = _buscar_enc_padron(cand)
+            if idx_enc is not None:
+                filas = cand
+                break
+
+    if not filas and idx_enc is None:
+        raise ErrorNotasPedido('El archivo debe tener encabezados: CUIT, DNI, Nombre, Apellido y Mail.')
+    if idx_enc is None:
+        raise ErrorNotasPedido('El archivo debe tener encabezados: CUIT, DNI, Nombre, Apellido y Mail.')
+
+    items = []
+    for fila in filas[idx_enc + 1:]:
+        if not fila or not any(str(x or '').strip() for x in fila):
+            continue
+        def _c(campo):
+            j = mapa.get(campo)
+            if j is None or j >= len(fila) or fila[j] is None:
+                return ''
+            v = fila[j]
+            if isinstance(v, float) and v.is_integer():
+                return str(int(v))
+            return limpiar_celda(v)
+        cuit = _c('cuit')
+        if not cuit:
+            continue
+        items.append({
+            'cuit': cuit,
+            'dni': _c('dni'),
+            'nombre': _c('nombre'),
+            'apellido': _c('apellido'),
+            'mail': _c('mail'),
+        })
+    if not items:
+        raise ErrorNotasPedido('No se encontraron filas válidas para importar.')
+    guardados = guardar_solicitantes(items, usuario)
+    return len(guardados)
+
+
+def notas_con_destinatario():
+    """Devuelve notas cuyo CUIT de creador coincide con un contacto del padrón."""
+    notas = db.notas_de_pedido
+    contactos = db.solicitantes_notas
+    with db.engine.connect() as cx:
+        filas_notas = cx.execute(
+            select(notas.c.nro_nota, notas.c.estado, notas.c.solicitante_cuit)
+            .where(notas.c.solicitante_cuit.is_not(None))
+            .order_by(notas.c.nro_nota)
+        ).mappings().all()
+    cuits = {fila['solicitante_cuit'] for fila in filas_notas}
+    if not cuits:
+        return []
+    with db.padron_engine.connect() as cx:
+        filas_contactos = cx.execute(
+            select(contactos).where(contactos.c.cuit.in_(cuits))
+        ).mappings().all()
+    por_cuit = {fila['cuit']: dict(fila) for fila in filas_contactos}
+    return [
+        {
+            'nro_nota': fila['nro_nota'],
+            'estado': fila['estado'],
+            'solicitante_cuit': fila['solicitante_cuit'],
+            **{k: por_cuit[fila['solicitante_cuit']][k] for k in ('dni', 'nombre', 'apellido', 'mail')},
+        }
+        for fila in filas_notas if fila['solicitante_cuit'] in por_cuit
+    ]
 
 
 def estado_smtp():

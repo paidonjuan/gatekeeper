@@ -51,6 +51,14 @@ def main():
     if 'YOUR-PASSWORD' in url:
         terminar('La cadena todavía dice [YOUR-PASSWORD]: reemplazalo por tu contraseña.', error=True)
     os.environ['DATABASE_URL'] = url
+    url_padron = preguntar('Pegá la cadena de conexión de OTRA base PostgreSQL, exclusiva para el padrón\n'
+                           '(debe ser distinta de la base principal de Gatekeeper).')
+    url_padron = url_padron.strip('"').strip("'")
+    if not url_padron.startswith('postgresql://') or 'YOUR-PASSWORD' in url_padron:
+        terminar('La conexión del padrón debe ser una cadena postgresql:// válida.', error=True)
+    if url_padron == url:
+        terminar('La base del padrón debe ser distinta de la base principal.', error=True)
+    os.environ['PADRON_DATABASE_URL'] = url_padron
 
     import db
     from sqlalchemy import text
@@ -63,6 +71,11 @@ def main():
             terminar('Supabase rechazó la contraseña que está dentro de la cadena.\n'
                      'Revisala (recordá: ! se escribe %21 y " se escribe %22).', error=True)
         terminar(f'No me pude conectar a Supabase:\n{str(e).splitlines()[0][:300]}', error=True)
+    try:
+        with db.padron_engine.connect() as cx:
+            cx.execute(text('select 1'))
+    except Exception as e:
+        terminar(f'No me pude conectar a la base del padrón:\n{str(e).splitlines()[0][:300]}', error=True)
     avisar(f'  Conectado a {db.descripcion()}')
     db.crear_tablas()
     avisar('  Tablas creadas (o ya existían).')
