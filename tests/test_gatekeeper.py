@@ -25,7 +25,6 @@ if _ROOT not in sys.path:
 
 _TMP_DIR = tempfile.mkdtemp(prefix='gatekeeper_test_')
 os.environ['DATABASE_URL'] = f"sqlite:///{os.path.join(_TMP_DIR, 'test.db')}"
-os.environ['PADRON_DATABASE_URL'] = f"sqlite:///{os.path.join(_TMP_DIR, 'padron_test.db')}"
 os.environ['SECRET_KEY'] = 'clave-de-prueba-para-tests-unitarios'
 
 import app as gk_app  # noqa: E402
@@ -92,12 +91,11 @@ class TestGatekeeper(unittest.TestCase):
         with db.engine.begin() as cx:
             for tabla in (
                 db.notas_pedido_alertas_log, db.notas_pedido_historial, db.notas_de_pedido,
-                db.sistema, db.suaf_filas, db.suaf_reportes, db.decisiones_computa,
-                db.topes_cargo, db.facturas_firmadas, db.auditorias, db.usuarios,
+                db.solicitantes_notas, db.sistema, db.suaf_filas, db.suaf_reportes,
+                db.decisiones_computa, db.topes_cargo, db.facturas_firmadas,
+                db.auditorias, db.usuarios,
             ):
                 cx.execute(tabla.delete())
-        with db.padron_engine.begin() as cx:
-            cx.execute(db.solicitantes_notas.delete())
         with auth._fallidos_lock:
             auth._fallidos.clear()
             auth._fallidos_ip.clear()
@@ -498,23 +496,17 @@ class TestGatekeeper(unittest.TestCase):
                 'apellido': 'Pérez', 'mail': 'no-es-mail',
             }], 'admin')
 
-    def test_padron_esta_separado_y_migra_la_tabla_anterior(self):
-        self.assertNotEqual(db.URL, db.PADRON_URL)
-        with db.engine.begin() as cx:
-            cx.execute(text(
-                'CREATE TABLE solicitantes_notas '
-                '(cuit VARCHAR(11) PRIMARY KEY, dni VARCHAR(8), nombre VARCHAR(120) NOT NULL, '
-                'apellido VARCHAR(120) NOT NULL, mail VARCHAR(254) NOT NULL)'
-            ))
-            cx.execute(text(
-                "INSERT INTO solicitantes_notas VALUES "
-                "('20123456789', '12345678', 'Ana', 'Pérez', 'ana@example.com')"
-            ))
-
-        db.crear_tablas()
-
-        self.assertFalse(inspect(db.engine).has_table('solicitantes_notas'))
-        with db.padron_engine.connect() as cx:
+    def test_padron_vive_en_la_misma_base_de_datos(self):
+        self.assertTrue(inspect(db.engine).has_table('solicitantes_notas'))
+        self.assertTrue(inspect(db.engine).has_table('notas_de_pedido'))
+        np_mod.guardar_solicitantes([{
+            'cuit': '20-12345678-9',
+            'dni': '12345678',
+            'nombre': 'Ana',
+            'apellido': 'Pérez',
+            'mail': 'ana@example.com',
+        }], 'admin')
+        with db.engine.connect() as cx:
             contacto = cx.execute(
                 select(db.solicitantes_notas).where(db.solicitantes_notas.c.cuit == '20123456789')
             ).mappings().one()

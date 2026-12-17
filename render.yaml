@@ -16,8 +16,6 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false        # se pega a mano: la cadena de conexión de Supabase (Session pooler)
-      - key: PADRON_DATABASE_URL
-        sync: false        # requerida: conexión a una base PostgreSQL distinta para el padrón
       - key: BOT_API_KEY
         sync: false        # opcional: clave secreta para que el bot local sincronice Notas de pedido
       - key: SMTP_HOST

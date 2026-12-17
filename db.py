@@ -16,7 +16,6 @@ from sqlalchemy import (
     Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text,
     create_engine, select,
 )
-from sqlalchemy.engine import make_url
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 
@@ -67,28 +66,8 @@ def _url_base():
     return url or 'sqlite:///' + os.path.join(_DIR, 'gatekeeper_local.db').replace('\\', '/')
 
 
-def _url_padron():
-    url = _normalizar_url(os.environ.get('PADRON_DATABASE_URL'))
-    if url:
-        return url
-    if URL.startswith('sqlite:'):
-        base = make_url(URL).database
-        if not base or base == ':memory:':
-            return 'sqlite:///:memory:'
-        raiz, extension = os.path.splitext(base)
-        return 'sqlite:///' + (raiz + '_padron' + (extension or '.db')).replace('\\', '/')
-    raise RuntimeError(
-        'Falta PADRON_DATABASE_URL: configurá una base PostgreSQL separada para el padrón.'
-    )
-
-
 URL = _url_base()
 ES_SQLITE = URL.startswith('sqlite')
-PADRON_URL = _url_padron()
-PADRON_ES_SQLITE = PADRON_URL.startswith('sqlite')
-_sqlite_memoria_separada = ES_SQLITE and make_url(URL).database == ':memory:'
-if PADRON_URL == URL and not _sqlite_memoria_separada:
-    raise RuntimeError('PADRON_DATABASE_URL debe apuntar a una base distinta de DATABASE_URL.')
 
 
 def _crear_engine(url, es_sqlite):
@@ -102,10 +81,8 @@ def _crear_engine(url, es_sqlite):
 
 
 engine = _crear_engine(URL, ES_SQLITE)
-padron_engine = _crear_engine(PADRON_URL, PADRON_ES_SQLITE)
 
 metadata = MetaData()
-padron_metadata = MetaData()
 
 usuarios = Table(
     'usuarios', metadata,
@@ -262,7 +239,7 @@ notas_de_pedido = Table(
 # Datos de contacto para quienes crean las notas de pedido. El CUIT de la nota
 # relaciona este padrón con su destinatario de correo.
 solicitantes_notas = Table(
-    'solicitantes_notas', padron_metadata,
+    'solicitantes_notas', metadata,
     Column('cuit', String(11), primary_key=True),
     Column('dni', String(8), unique=True),
     Column('nombre', String(120), nullable=False),
@@ -299,7 +276,6 @@ notas_pedido_alertas_log = Table(
 def crear_tablas():
     """Crea las tablas que falten (no toca las que ya existen) y agrega columnas nuevas si faltan."""
     metadata.create_all(engine)
-    padron_metadata.create_all(padron_engine)
     from sqlalchemy import inspect, text
     cols = {c['name'] for c in inspect(engine).get_columns('notas_de_pedido')}
     if 'ultima_alerta_generado' not in cols:
@@ -319,28 +295,6 @@ def crear_tablas():
             'CREATE INDEX IF NOT EXISTS ix_notas_de_pedido_solicitante_cuit '
             'ON notas_de_pedido (solicitante_cuit)'
         ))
-    _migrar_padron_heredado()
-
-
-def _migrar_padron_heredado():
-    """Traslada los contactos de la tabla anterior en la base principal y la elimina."""
-    from sqlalchemy import inspect
-
-    if not inspect(engine).has_table('solicitantes_notas'):
-        return
-    antigua = Table('solicitantes_notas', MetaData(), autoload_with=engine)
-    with engine.connect() as cx:
-        filas = cx.execute(select(antigua)).mappings().all()
-    if filas:
-        with padron_engine.begin() as cx:
-            for fila in filas:
-                valores = {k: fila[k] for k in ('cuit', 'dni', 'nombre', 'apellido', 'mail')}
-                stmt = dialect_insert(cx, solicitantes_notas).values(**valores).on_conflict_do_update(
-                    index_elements=['cuit'],
-                    set_={k: v for k, v in valores.items() if k != 'cuit'},
-                )
-                cx.execute(stmt)
-    antigua.drop(engine)
 
 
 def a_json(valor):

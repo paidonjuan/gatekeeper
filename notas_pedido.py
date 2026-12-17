@@ -945,7 +945,7 @@ def guardar_solicitantes(solicitantes, usuario):
     filas = [_validar_solicitante(item) for item in solicitantes]
     t = db.solicitantes_notas
     try:
-        with db.padron_engine.begin() as cx:
+        with db.engine.begin() as cx:
             for fila in filas:
                 stmt = db.dialect_insert(cx, t).values(**fila).on_conflict_do_update(
                     index_elements=['cuit'],
@@ -959,7 +959,7 @@ def guardar_solicitantes(solicitantes, usuario):
 
 
 def listar_solicitantes():
-    with db.padron_engine.connect() as cx:
+    with db.engine.connect() as cx:
         filas = cx.execute(
             select(db.solicitantes_notas).order_by(
                 db.solicitantes_notas.c.apellido, db.solicitantes_notas.c.nombre
@@ -974,7 +974,7 @@ def eliminar_solicitante(cuit, usuario):
     if not cuit_norm:
         raise ErrorNotasPedido('CUIT inválido.')
     t = db.solicitantes_notas
-    with db.padron_engine.begin() as cx:
+    with db.engine.begin() as cx:
         res = cx.execute(t.delete().where(t.c.cuit == cuit_norm))
     if not res.rowcount:
         raise ErrorNotasPedido(f'No se encontró un contacto con CUIT {cuit_norm}.')
@@ -1102,7 +1102,7 @@ def notas_con_destinatario():
     cuits = {fila['solicitante_cuit'] for fila in filas_notas}
     if not cuits:
         return []
-    with db.padron_engine.connect() as cx:
+    with db.engine.connect() as cx:
         filas_contactos = cx.execute(
             select(contactos).where(contactos.c.cuit.in_(cuits))
         ).mappings().all()
