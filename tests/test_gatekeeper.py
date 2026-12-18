@@ -512,6 +512,56 @@ class TestGatekeeper(unittest.TestCase):
             ).mappings().one()
         self.assertEqual(contacto['mail'], 'ana@example.com')
 
+    def test_reporte_estado_documentos_resuelve_creador_por_dni(self):
+        np_mod.guardar_solicitantes([{
+            'cuit': '20-30327921-9',
+            'dni': '30327921',
+            'nombre': 'Juan',
+            'apellido': 'Creador',
+            'mail': 'juan.creador@example.com',
+        }], 'admin')
+
+        csv_estado = (
+            "REPORTE ESTADO DE DOCUMENTOS\n"
+            "TIPO DOCUMENTO;NÚMERO DOCUMENTO;ESTADO;FECHA;USUARIO\n"
+            "Nota de Pedido;2026/001622;GENERADO;11/12/2026 12:59:36;D30327921-,\n"
+            "Nota de Pedido;2026/001622;P/AUTORIZAR;12/12/2026 09:00:00;D29062193-,\n"
+            "Nota de Pedido;2026/001622;AUTORIZADO;12/12/2026 10:15:00;D16083138-THEILER,DARIO\n"
+            "Nota de Pedido;2026/001699;GENERADO;12/12/2026 11:00:00;D99999999-,\n"
+        ).encode('utf-8')
+
+        notas = np_mod.parsear_archivo_notas(csv_estado, 'estado_docs.csv')
+        self.assertEqual(len(notas), 2)
+        n_ok = next(n for n in notas if n['nro_nota'] == '2026/001622')
+        self.assertEqual(n_ok['estado'], 'AUTORIZADO')
+        self.assertEqual(n_ok['solicitante_dni'], '30327921')
+
+        np_mod.sincronizar_notas(notas, origen='admin')
+        dest = np_mod.notas_con_destinatario()
+        self.assertEqual(len(dest), 1)
+        self.assertEqual(dest[0]['solicitante_cuit'], '20303279219')
+        self.assertEqual(dest[0]['mail'], 'juan.creador@example.com')
+
+        listado = np_mod.listar_notas(busqueda='2026/001622')
+        self.assertEqual(listado['notas'][0]['solicitante'], 'Creador, Juan')
+        self.assertEqual(listado['notas'][0]['solicitante_mail'], 'juan.creador@example.com')
+
+        sin_padron = np_mod.listar_notas(busqueda='2026/001699')['notas'][0]
+        self.assertEqual(sin_padron['solicitante'], 'DNI 99999999')
+        self.assertEqual(sin_padron['solicitante_mail'], '')
+
+        # Al agregar luego al padrón, se completa automáticamente la nota pendiente
+        np_mod.guardar_solicitantes([{
+            'cuit': '20-99999999-1',
+            'dni': '99999999',
+            'nombre': 'María',
+            'apellido': 'Nueva',
+            'mail': 'maria.nueva@example.com',
+        }], 'admin')
+        ya_vinculada = np_mod.listar_notas(busqueda='2026/001699')['notas'][0]
+        self.assertEqual(ya_vinculada['solicitante'], 'Nueva, María')
+        self.assertEqual(ya_vinculada['solicitante_mail'], 'maria.nueva@example.com')
+
     def test_notas_pedido_api_bot_token_y_pantalla(self):
         client = gk_app.app.test_client()
         with mock.patch.dict(os.environ, {'BOT_API_KEY': 'secreto-bot-123'}):

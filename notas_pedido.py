@@ -219,8 +219,8 @@ _SINONIMOS_COLUMNAS = {
     'nro_nota': {
         'nro_nota', 'nro_nota_pedido', 'nro_nota_de_pedido', 'numero_nota_pedido',
         'numero_nota_de_pedido', 'numero_nota', 'nro_np', 'nota_pedido', 'nota_de_pedido',
-        'nro_documento', 'numero', 'nro', 'id_nota', 'nro_comprobante', 'comprobante',
-        'nro_referencia', 'referencia',
+        'nro_documento', 'numero_documento', 'numero', 'nro', 'id_nota', 'nro_comprobante',
+        'comprobante', 'nro_referencia', 'referencia',
     },
     'ejercicio': {'ejercicio', 'anio', 'ano', 'periodo'},
     'estado': {
@@ -242,6 +242,7 @@ _SINONIMOS_COLUMNAS = {
         'direccion', 'sector',
     },
     'solicitante': {'solicitante', 'usuario', 'usuario_solicitante', 'usuario_alta', 'agente', 'responsable'},
+    'solicitante_dni': {'solicitante_dni', 'dni_solicitante', 'dni_creador', 'dni_usuario'},
     'solicitante_cuit': {
         'solicitante_cuit', 'cuit_solicitante', 'cuit_creador', 'cuit_usuario',
         'cuit_usuario_alta', 'cuit_agente',
@@ -359,6 +360,7 @@ def _fila_a_nota(encabezados, valores, mapa):
         'fecha_estado': _val('fecha_estado'),
         'area': _val('area'),
         'solicitante': _val('solicitante'),
+        'solicitante_dni': _val('solicitante_dni'),
         'solicitante_cuit': _val('solicitante_cuit'),
         'descripcion': _val('descripcion'),
         'importe': importe,
@@ -413,6 +415,98 @@ def _leer_filas_csv(raw):
     return mejor_filas or []
 
 
+def _extraer_dni_y_nombre_suaf(valor):
+    """
+    Extrae (dni, nombre) de un usuario SUAF como 'D30327921-,' o 'D23197735-Olmedo Parry,Amalia'.
+    Si no tiene prefijo D+DNI, devuelve (None, texto_limpio).
+    """
+    txt = limpiar_celda(valor)
+    if not txt:
+        return None, ''
+    m = re.match(r'^D(\d{7,8})(?:\s*-\s*(.*))?$', txt, re.IGNORECASE)
+    if m:
+        dni = m.group(1)
+        nombre = (m.group(2) or '').strip(' ,-')
+        return dni, nombre
+    if txt.isdigit() and 7 <= len(txt) <= 8:
+        return txt, ''
+    return None, txt
+
+
+def _es_reporte_estado_documentos(encabezados):
+    """Detecta el reporte de SUAF 'REPORTE ESTADO DE DOCUMENTOS' (historial por documento)."""
+    norm = {_norm_clave_col(h) for h in encabezados}
+    return (
+        'estado' in norm
+        and 'fecha' in norm
+        and 'usuario' in norm
+        and ('numero_documento' in norm or 'nro_documento' in norm)
+        and 'importe' not in norm
+        and 'imp_total_estimado' not in norm
+    )
+
+
+def _parsear_reporte_estado_documentos(encabezados, datos):
+    """
+    Consolida el reporte 'REPORTE ESTADO DE DOCUMENTOS' (múltiples filas por nota):
+    - Creador (`solicitante_dni` / `solicitante`): USUARIO de la primera fila GENERADO
+      (o de la primera fila cronológica si no tiene GENERADO).
+    - Estado actual y `fecha_estado`: última fila cronológica de la nota.
+    """
+    norm = [_norm_clave_col(h) for h in encabezados]
+    idx_tipo = norm.index('tipo_documento') if 'tipo_documento' in norm else None
+    idx_nro = norm.index('numero_documento') if 'numero_documento' in norm else norm.index('nro_documento')
+    idx_est = norm.index('estado')
+    idx_fecha = norm.index('fecha')
+    idx_usr = norm.index('usuario')
+
+    por_nota = {}
+    for orden, fila in enumerate(datos):
+        if not fila or not any(str(x or '').strip() for x in fila):
+            continue
+        if idx_tipo is not None and idx_tipo < len(fila):
+            tipo = _norm_texto(fila[idx_tipo])
+            if tipo and 'nota de pedido' not in tipo:
+                continue
+        nro = limpiar_celda(fila[idx_nro]) if idx_nro < len(fila) else ''
+        estado = limpiar_celda(fila[idx_est]) if idx_est < len(fila) else ''
+        if not nro or not estado:
+            continue
+        if _norm_clave_col(nro) in _SINONIMOS_COLUMNAS['nro_nota']:
+            continue
+
+        raw_fecha = fila[idx_fecha] if idx_fecha < len(fila) else None
+        dt_fecha = parsear_fecha_hora(raw_fecha)
+        fecha_str = raw_fecha.strftime('%d/%m/%Y %H:%M:%S') if isinstance(raw_fecha, datetime) else limpiar_celda(raw_fecha)
+        usuario_raw = limpiar_celda(fila[idx_usr]) if idx_usr < len(fila) else ''
+        por_nota.setdefault(nro, []).append((dt_fecha or datetime.min, orden, estado, fecha_str, usuario_raw))
+
+    salida = []
+    for nro, eventos in por_nota.items():
+        eventos.sort(key=lambda e: (e[0], e[1]))
+        primero_gen = next((e for e in eventos if normalizar_estado_np(e[2]) in ESTADOS_GENERADO), eventos[0])
+        ultimo = eventos[-1]
+        dni, nombre = _extraer_dni_y_nombre_suaf(primero_gen[4])
+        m_ej = re.match(r'^(\d{4})[/\-]', nro)
+        salida.append({
+            'nro_nota': nro,
+            'ejercicio': m_ej.group(1) if m_ej else '',
+            'estado': ultimo[2],
+            'observaciones': '',
+            'fecha_nota': '',
+            'fecha_estado': ultimo[3],
+            'area': '',
+            'solicitante': nombre,
+            'solicitante_dni': dni or '',
+            'solicitante_cuit': '',
+            'descripcion': '',
+            'importe': None,
+            'expediente': '',
+            'datos_extra': None,
+        })
+    return salida
+
+
 def parsear_archivo_notas(fuente, nombre_archivo=''):
     """
     Lee un reporte de Notas de Pedido en formato .xlsx, .xls o .csv (detecta por firma binaria
@@ -449,13 +543,16 @@ def parsear_archivo_notas(fuente, nombre_archivo=''):
         )
 
     datos = filas_iter[idx_enc + 1:]
-    notas = []
-    for fila in datos:
-        if not fila or not any(str(x or '').strip() for x in fila):
-            continue
-        nota = _fila_a_nota(encabezados, fila, mapa)
-        if nota:
-            notas.append(nota)
+    if _es_reporte_estado_documentos(encabezados):
+        notas = _parsear_reporte_estado_documentos(encabezados, datos)
+    else:
+        notas = []
+        for fila in datos:
+            if not fila or not any(str(x or '').strip() for x in fila):
+                continue
+            nota = _fila_a_nota(encabezados, fila, mapa)
+            if nota:
+                notas.append(nota)
     if not notas:
         raise ErrorNotasPedido('No se encontraron filas válidas con número de nota y estado.')
     return notas
@@ -535,6 +632,25 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
             row['nro_nota']: dict(row)
             for row in cx.execute(select(t).where(t.c.nro_nota.in_(list(por_nro.keys())))).mappings()
         }
+        dnis_buscar = set()
+        dnis_por_nro = {}
+        nombres_por_nro = {}
+        for nro, n in por_nro.items():
+            dni_raw = _normalizar_dni(n.get('solicitante_dni')) if n.get('solicitante_dni') else None
+            dni_sol, nombre_sol = _extraer_dni_y_nombre_suaf(n.get('solicitante'))
+            dni = dni_raw or dni_sol
+            if dni:
+                dnis_buscar.add(dni)
+                dnis_por_nro[nro] = dni
+            if nombre_sol:
+                nombres_por_nro[nro] = nombre_sol
+
+        contactos_por_dni = {}
+        if dnis_buscar:
+            s_t = db.solicitantes_notas
+            for row in cx.execute(select(s_t).where(s_t.c.dni.in_(list(dnis_buscar)))).mappings():
+                contactos_por_dni[row['dni']] = dict(row)
+
         for nro, n in por_nro.items():
             estado = str(n['estado']).strip()
             estado_norm = normalizar_estado_np(estado)
@@ -543,6 +659,17 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
             extra_json = db.a_json(n['datos_extra']) if n.get('datos_extra') else None
             importe_nuevo = float(n['importe']) if n.get('importe') is not None else None
             prev = existentes.get(nro)
+
+            cuit_solicitante = normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None
+            solicitante_txt = nombres_por_nro.get(nro, '')
+            dni_nota = dnis_por_nro.get(nro)
+            contacto = contactos_por_dni.get(dni_nota) if dni_nota else None
+            if contacto:
+                if not cuit_solicitante:
+                    cuit_solicitante = contacto['cuit']
+                solicitante_txt = f"{contacto['apellido']}, {contacto['nombre']}".strip(', ')
+            elif not solicitante_txt and dni_nota:
+                solicitante_txt = f'DNI {dni_nota}'
 
             if prev is None:
                 fecha_cambio = fecha_est_reporte or ahora
@@ -556,8 +683,8 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     'observaciones_completas': bool(obs_nueva),
                     'fecha_nota': str(n.get('fecha_nota') or ''),
                     'area': str(n.get('area') or ''),
-                    'solicitante': str(n.get('solicitante') or ''),
-                    'solicitante_cuit': normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None,
+                    'solicitante': solicitante_txt,
+                    'solicitante_cuit': cuit_solicitante,
                     'descripcion': str(n.get('descripcion') or ''),
                     'importe': importe_nuevo,
                     'expediente': str(n.get('expediente') or ''),
@@ -579,11 +706,12 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                 if prev['estado'] != estado or cambio:
                     valores['estado'] = estado
                     valores['estado_norm'] = estado_norm
-                for campo in ('ejercicio', 'fecha_nota', 'area', 'solicitante', 'descripcion', 'expediente'):
+                for campo in ('ejercicio', 'fecha_nota', 'area', 'descripcion', 'expediente'):
                     v = str(n.get(campo) or '').strip()
                     if v and (prev.get(campo) or '') != v:
                         valores[campo] = v
-                cuit_solicitante = normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None
+                if solicitante_txt and (prev.get('solicitante') or '') != solicitante_txt:
+                    valores['solicitante'] = solicitante_txt
                 if cuit_solicitante and prev.get('solicitante_cuit') != cuit_solicitante:
                     valores['solicitante_cuit'] = cuit_solicitante
                 if importe_nuevo is not None and prev.get('importe') != importe_nuevo:
@@ -594,7 +722,7 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
                     valores['observaciones'] = obs_nueva
                     valores['observaciones_completas'] = True
                 if cambio:
-                    fecha_cambio = ahora
+                    fecha_cambio = fecha_est_reporte or ahora
                     valores['fecha_ultimo_cambio_estado'] = fecha_cambio
                     valores['ultima_alerta_generado'] = None
                     valores['ultima_alerta_a_autorizar'] = None
@@ -779,7 +907,7 @@ def obtener_historial_nota(nro_nota):
     } for f in filas]
 
 
-def _serializar_nota(f, ahora):
+def _serializar_nota(f, ahora, correos_por_cuit=None):
     alerta, dias = tipo_alerta(f['estado_norm'], f['fecha_ultimo_cambio_estado'], ahora)
     extra = db.de_json(f.get('datos_extra'), {}) or {}
     abierta = ''
@@ -787,6 +915,8 @@ def _serializar_nota(f, ahora):
         if _norm_clave_col(k) == 'abierta':
             abierta = str(v)
             break
+    cuit_sol = f.get('solicitante_cuit') or ''
+    mail_sol = (correos_por_cuit or {}).get(cuit_sol, '') if cuit_sol else ''
     return {
         'nro_nota': f['nro_nota'],
         'ejercicio': f['ejercicio'] or '',
@@ -808,6 +938,8 @@ def _serializar_nota(f, ahora):
         'fecha_nota': f['fecha_nota'] or '',
         'area': f['area'] or '',
         'solicitante': f['solicitante'] or '',
+        'solicitante_cuit': cuit_sol,
+        'solicitante_mail': mail_sol,
         'descripcion': f['descripcion'] or '',
         'importe': f['importe'],
         'expediente': f['expediente'] or '',
@@ -834,12 +966,17 @@ def _serializar_nota(f, ahora):
 def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=None):
     ahora = ahora or db.ahora_ar()
     t = db.notas_de_pedido
+    s_t = db.solicitantes_notas
     with db.engine.connect() as cx:
         filas = cx.execute(
             select(t).order_by(t.c.fecha_ultimo_cambio_estado.asc(), t.c.nro_nota.asc())
         ).mappings().all()
+        correos_por_cuit = {
+            row['cuit']: row['mail']
+            for row in cx.execute(select(s_t.c.cuit, s_t.c.mail)).mappings().all()
+        }
 
-    todas = [_serializar_nota(f, ahora) for f in filas]
+    todas = [_serializar_nota(f, ahora, correos_por_cuit) for f in filas]
     resumen = {
         'total': len(todas),
         'generado': sum(1 for n in todas if n['categoria'] == 'generado'),
@@ -849,6 +986,7 @@ def listar_notas(estado=None, alerta=None, sin_obs=False, busqueda=None, ahora=N
         'autorizado': sum(1 for n in todas if n['categoria'] == 'autorizado'),
         'alerta_anular': sum(1 for n in todas if n['alerta'] == 'anular'),
         'sin_observaciones': sum(1 for n in todas if not n['observaciones_completas']),
+        'sin_mail': sum(1 for n in todas if not n['solicitante_mail']),
     }
     estados_disponibles = sorted({n['estado'] for n in todas if n['estado']})
 
@@ -952,6 +1090,18 @@ def guardar_solicitantes(solicitantes, usuario):
                     set_={k: v for k, v in fila.items() if k != 'cuit'},
                 )
                 cx.execute(stmt)
+                if fila.get('dni'):
+                    cx.execute(
+                        update(db.notas_de_pedido)
+                        .where(
+                            (db.notas_de_pedido.c.solicitante == f"DNI {fila['dni']}")
+                            & (db.notas_de_pedido.c.solicitante_cuit.is_(None))
+                        )
+                        .values(
+                            solicitante_cuit=fila['cuit'],
+                            solicitante=f"{fila['apellido']}, {fila['nombre']}".strip(', '),
+                        )
+                    )
     except IntegrityError as e:
         raise ErrorNotasPedido('El DNI ya está registrado con otro CUIT.') from e
     logger.info('%s guardó %d solicitante/s de Notas de Pedido', usuario, len(filas))

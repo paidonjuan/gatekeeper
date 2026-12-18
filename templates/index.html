@@ -556,6 +556,7 @@ footer { text-align:center; padding:28px; color:var(--text-3); font-size:0.75em;
                         <button class="np-chip" data-filtro="a_autorizar" onclick="setNpFiltro('a_autorizar', this)">⚠️ P/AUTORIZAR (&gt;5 días)</button>
                         <button class="np-chip" data-filtro="anular" onclick="setNpFiltro('anular', this)">🚫 AUTORIZADO (&gt;10 días)</button>
                         <button class="np-chip" data-filtro="sin_obs" onclick="setNpFiltro('sin_obs', this)">📝 Sin observaciones</button>
+                        <button class="np-chip" data-filtro="sin_mail" onclick="setNpFiltro('sin_mail', this)">✉️ Sin mail en padrón</button>
                         <input class="np-input" id="npBuscar" placeholder="Buscar N° nota, expediente, estado u observaciones..." oninput="filtrarNpLocal()">
                         <span id="npCountBadge" style="font-size:0.78em;color:var(--text-3);font-family:var(--mono);white-space:nowrap;"></span>
                         <button class="np-chip" id="btnLimpiarFiltrosCol" style="display:none;border-color:rgba(251,113,133,0.45);color:var(--error);" onclick="limpiarFiltrosColumnas()">✕ Limpiar filtros</button>
@@ -1309,6 +1310,8 @@ const NP_COLS = [
     { key: 'estado',        label: 'Estado',        align: 'left' },
     { key: 'expediente',    label: 'N° Expediente', align: 'left' },
     { key: 'importe',       label: 'Importe',       align: 'left' },
+    { key: 'solicitante',   label: 'Solicitante',   align: 'left' },
+    { key: 'solicitante_mail', label: 'Mail usuario', align: 'left' },
     { key: 'observaciones', label: 'Observaciones', align: 'left' },
     { key: 'ultimo_cambio', label: 'Último cambio', align: 'left' },
     { key: 'dias_habiles',  label: 'Días háb.',     align: 'right' },
@@ -1333,6 +1336,8 @@ function _npValorFiltro(n, col) {
         case 'estado':        return n.estado || '(Vacío)';
         case 'expediente':    return n.expediente || n.area || '(Vacío)';
         case 'importe':       return n.importe == null ? '(Vacío)' : _money(n.importe);
+        case 'solicitante':   return n.solicitante || '(Vacío)';
+        case 'solicitante_mail': return n.solicitante_mail || '(Sin mail en padrón)';
         case 'observaciones':
             if (n.observaciones) return n.observaciones;
             return n.observaciones_completas ? '(Sin observaciones en SUAF)' : '(Pendiente bot)';
@@ -1354,6 +1359,8 @@ function _npValorOrden(n, col) {
         case 'estado':        return n.estado || '';
         case 'expediente':    return n.expediente || n.area || '';
         case 'importe':       return n.importe == null ? null : Number(n.importe);
+        case 'solicitante':   return n.solicitante || '';
+        case 'solicitante_mail': return n.solicitante_mail || '';
         case 'observaciones': return n.observaciones || '';
         case 'ultimo_cambio': return _fechaNum(_soloFecha(n.fecha_ultimo_cambio_estado));
         case 'dias_habiles':  return Number(n.dias_habiles ?? 0);
@@ -1419,9 +1426,10 @@ function _notasBaseFiltradas(excluirCol) {
     else if (npFiltro === 'a_autorizar') lista = lista.filter(n => n.alerta === 'a_autorizar');
     else if (npFiltro === 'anular') lista = lista.filter(n => n.alerta === 'anular');
     else if (npFiltro === 'sin_obs') lista = lista.filter(n => !n.observaciones_completas);
+    else if (npFiltro === 'sin_mail') lista = lista.filter(n => !n.solicitante_mail);
     if (q) {
         lista = lista.filter(n =>
-            [n.nro_nota, n.fecha_nota, n.estado, n.area, n.solicitante, n.descripcion, n.observaciones, n.expediente, _soloFecha(n.fecha_ultimo_cambio_estado)]
+            [n.nro_nota, n.fecha_nota, n.estado, n.area, n.solicitante, n.solicitante_mail, n.descripcion, n.observaciones, n.expediente, _soloFecha(n.fecha_ultimo_cambio_estado)]
                 .some(v => String(v || '').toLowerCase().includes(q))
         );
     }
@@ -1713,6 +1721,8 @@ function filtrarNpLocal() {
                 <td style="white-space:nowrap">${_esc(n.estado)}${abiertaTag}</td>
                 <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(expte)}</td>
                 <td style="font-family:var(--mono);white-space:nowrap">${_money(n.importe)}</td>
+                <td style="font-size:0.84em;white-space:nowrap">${_esc(n.solicitante || '—')}</td>
+                <td style="font-family:var(--mono);font-size:0.8em;white-space:nowrap">${n.solicitante_mail ? _esc(n.solicitante_mail) : '<span class="badge warn" style="font-size:0.72em;">Sin mail</span>'}</td>
                 <td><div class="np-obs" title="${_esc(n.observaciones || '')}">${obsTxt}</div></td>
                 <td style="font-family:var(--mono);font-size:0.82em;white-space:nowrap">${_esc(fechaCambioSolo)}</td>
                 <td style="font-family:var(--mono);text-align:right">${n.dias_habiles}</td>
