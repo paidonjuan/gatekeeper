@@ -1530,9 +1530,10 @@ def generar_excel_notas(notas):
 
     headers = [
         'N° Nota', 'Fecha generación', 'Estado', 'Último cambio de estado', 'Días hábiles',
-        'Alerta', 'N° Expediente', 'Abierta', 'Importe estimado', 'Observaciones',
+        'Alerta', 'Solicitante', 'Mail usuario', 'N° Expediente', 'Abierta',
+        'Importe estimado', 'Observaciones',
     ]
-    ws.merge_cells('A1:J1')
+    ws.merge_cells('A1:L1')
     ws['A1'] = f"GATEKEEPER v3.0 — NOTAS DE PEDIDO — {db.ahora_ar().strftime('%d/%m/%Y %H:%M')}"
     ws['A1'].font = Font(bold=True, size=13)
     ws['A1'].alignment = Alignment(horizontal='center')
@@ -1553,13 +1554,13 @@ def generar_excel_notas(notas):
         )
         vals = [
             n['nro_nota'], n['fecha_nota'], n['estado'], n['fecha_ultimo_cambio_estado'],
-            n['dias_habiles'], alerta_txt, n['expediente'], n.get('abierta', ''),
-            n['importe'], n['observaciones'],
+            n['dias_habiles'], alerta_txt, n.get('solicitante', ''), n.get('solicitante_mail', ''),
+            n['expediente'], n.get('abierta', ''), n['importe'], n['observaciones'],
         ]
         for col, v in enumerate(vals, 1):
             c = ws.cell(row=row, column=col, value=v)
             c.border = brd
-            if col == 9 and v is not None:
+            if col == 11 and v is not None:
                 c.number_format = '"$"#,##0.00'
             if col == 6:
                 if n['alerta'] == 'anular':
@@ -1572,7 +1573,7 @@ def generar_excel_notas(notas):
                     c.fill = gen_fill
                     c.font = Font(bold=True, color='0369a1')
 
-    anchos = [16, 16, 16, 22, 13, 26, 24, 10, 20, 50]
+    anchos = [16, 16, 16, 22, 13, 26, 28, 32, 24, 10, 20, 50]
     for i, w in enumerate(anchos, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = 'A4'
