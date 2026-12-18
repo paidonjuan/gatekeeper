@@ -462,6 +462,70 @@ class TestGatekeeper(unittest.TestCase):
         self.assertEqual(r3['enviados'], 3)
         self.assertEqual(len(np_mod.historial_alertas()), 6)
 
+    def test_alertas_envia_resumen_general_e_individual_por_solicitante(self):
+        np_mod.guardar_solicitantes([
+            {
+                'cuit': '20-11111111-1',
+                'dni': '11111111',
+                'nombre': 'Ana',
+                'apellido': 'Perez',
+                'mail': 'ana.perez@cba.gov.ar',
+            },
+            {
+                'cuit': '27-22222222-2',
+                'dni': '22222222',
+                'nombre': 'Luis',
+                'apellido': 'Gomez',
+                'mail': 'luis.gomez@cba.gov.ar',
+            },
+        ], 'admin')
+        np_mod.sincronizar_notas([
+            {
+                'nro_nota': 'NP-ANA-1', 'estado': 'Generado',
+                'fecha_estado': '10/03/2026 09:00:00', 'solicitante_cuit': '20-11111111-1',
+            },
+            {
+                'nro_nota': 'NP-ANA-2', 'estado': 'Autorizado',
+                'fecha_estado': '02/03/2026 09:00:00', 'solicitante_cuit': '20-11111111-1',
+            },
+            {
+                'nro_nota': 'NP-LUIS-1', 'estado': 'P/Autorizar',
+                'fecha_estado': '10/03/2026 09:00:00', 'solicitante_cuit': '27-22222222-2',
+            },
+        ], origen='bot')
+        np_mod.guardar_destinatarios('admin.alertas@cba.gov.ar', 'admin')
+
+        enviados = []
+
+        def fake_smtp(dest, asunto, txt, html_body):
+            enviados.append((dest, asunto, txt, html_body))
+
+        ahora = datetime(2026, 3, 18, 10, 0, 0)
+        res = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora, _enviador=fake_smtp)
+
+        self.assertEqual(res['enviados_generales'], 3)
+        self.assertEqual(res['enviados_individuales'], 2)
+        self.assertEqual(res['enviados'], 5)
+
+        por_dest = {tuple(dest): (asunto, txt, html_body) for dest, asunto, txt, html_body in enviados}
+        asunto_ana, txt_ana, html_ana = por_dest[('ana.perez@cba.gov.ar',)]
+        self.assertIn('2 nota(s)', asunto_ana)
+        self.assertIn('NP-ANA-1', txt_ana)
+        self.assertIn('Generado', txt_ana)
+        self.assertIn('NP-ANA-2', txt_ana)
+        self.assertIn('Autorizado', txt_ana)
+        self.assertIn('días hábiles demorados', txt_ana)
+        self.assertNotIn('NP-LUIS-1', html_ana)
+
+        _, txt_luis, _ = por_dest[('luis.gomez@cba.gov.ar',)]
+        self.assertIn('NP-LUIS-1', txt_luis)
+        self.assertIn('P/Autorizar', txt_luis)
+        self.assertNotIn('NP-ANA-1', txt_luis)
+
+        # No duplica en el mismo día
+        res2 = np_mod.enviar_alertas(origen='bot', forzar=False, ahora=ahora + timedelta(hours=1), _enviador=fake_smtp)
+        self.assertEqual(res2['enviados'], 0)
+
     def test_solicitantes_notas_se_relacionan_por_cuit(self):
         np_mod.sincronizar_notas([
             {'nro_nota': 'NP-CUIT', 'estado': 'Generado', 'solicitante_cuit': '20-12345678-9'},

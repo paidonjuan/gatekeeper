@@ -1344,9 +1344,10 @@ def _armar_correo(tipo, notas, ahora):
         imp = f"${it['importe']:,.2f}" if it['importe'] is not None else '—'
         obs = it['observaciones'] or '(sin observaciones)'
         ref = it['expediente'] or it['area'] or '—'
+        sol = it.get('solicitante') or '—'
         lineas_txt.append(
             f"- NP {it['nro_nota']} ({it['fecha_nota'] or '—'}) | {it['estado']} | Cambio: {it['fecha_ultimo_cambio_estado']} "
-            f"({it['dias_habiles']} días hábiles) | Expte: {ref} | Importe: {imp} | Obs: {obs}"
+            f"({it['dias_habiles']} días hábiles) | Solicitante: {sol} | Expte: {ref} | Importe: {imp} | Obs: {obs}"
         )
         filas_html.append(
             '<tr>'
@@ -1355,6 +1356,7 @@ def _armar_correo(tipo, notas, ahora):
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['estado'])}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['fecha_ultimo_cambio_estado'])}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'><b>{it['dias_habiles']}</b></td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(sol)}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd;font-family:monospace'>{html.escape(ref)}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'>{html.escape(imp)}</td>"
             f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(obs)}</td>"
@@ -1372,9 +1374,51 @@ def _armar_correo(tipo, notas, ahora):
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Estado</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Último cambio</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Días hábiles</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Solicitante</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">N° Expediente</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Importe</th>'
         '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Observaciones</th>'
+        '</tr></thead><tbody>'
+        + ''.join(filas_html)
+        + '</tbody></table>'
+        f'<p style="color:#666;font-size:12px;margin-top:16px">Generado por Gatekeeper el {ahora:%d/%m/%Y %H:%M} (hora Argentina).</p>'
+        '</body></html>'
+    )
+    return asunto, '\n'.join(lineas_txt), cuerpo_html
+
+
+def _armar_correo_individual(notas, ahora):
+    n = len(notas)
+    nombre = next((it.get('solicitante') for it in notas if it.get('solicitante')), '')
+    asunto = f"[Gatekeeper] Recordatorio: tenés {n} nota(s) de pedido demorada(s)"
+    saludo = f"Hola {nombre}," if nombre else "Hola,"
+    intro = (
+        f"{saludo} las siguientes {n} nota(s) de pedido a tu nombre superaron el plazo de seguimiento:"
+    )
+    ordenadas = sorted(notas, key=lambda it: (-int(it.get('dias_habiles') or 0), it.get('nro_nota') or ''))
+    lineas_txt = [intro, '']
+    filas_html = []
+    for it in ordenadas:
+        lineas_txt.append(
+            f"- NP {it['nro_nota']} | Estado: {it['estado']} | {it['dias_habiles']} días hábiles demorados"
+        )
+        filas_html.append(
+            '<tr>'
+            f"<td style='padding:6px 8px;border:1px solid #ddd;font-family:monospace'><b>{html.escape(it['nro_nota'])}</b></td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd'>{html.escape(it['estado'])}</td>"
+            f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right'><b>{it['dias_habiles']} días hábiles</b></td>"
+            '</tr>'
+        )
+
+    cuerpo_html = (
+        '<html><body style="font-family:Arial,sans-serif;color:#222">'
+        f'<h3 style="color:#1a5f7a">{html.escape(asunto)}</h3>'
+        f'<p>{html.escape(intro)}</p>'
+        '<table style="border-collapse:collapse;width:100%;max-width:600px;font-size:13px">'
+        '<thead><tr style="background:#1a5f7a;color:#fff">'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">N° Nota de Pedido</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:left">Estado</th>'
+        '<th style="padding:7px 8px;border:1px solid #ddd;text-align:right">Días demorados</th>'
         '</tr></thead><tbody>'
         + ''.join(filas_html)
         + '</tbody></table>'
@@ -1389,8 +1433,13 @@ def evaluar_alertas(ahora=None, solo_pendientes_hoy=True):
     ahora = ahora or db.ahora_ar()
     hoy = ahora.date()
     t = db.notas_de_pedido
+    s_t = db.solicitantes_notas
     with db.engine.connect() as cx:
         filas = cx.execute(select(t).order_by(t.c.fecha_ultimo_cambio_estado.asc())).mappings().all()
+        correos_por_cuit = {
+            row['cuit']: row['mail']
+            for row in cx.execute(select(s_t.c.cuit, s_t.c.mail)).mappings().all()
+        }
 
     generado, a_autorizar, anular = [], [], []
     for f in filas:
@@ -1398,24 +1447,27 @@ def evaluar_alertas(ahora=None, solo_pendientes_hoy=True):
         if alerta == 'generado':
             ya_hoy = f.get('ultima_alerta_generado') and f['ultima_alerta_generado'].date() == hoy
             if not solo_pendientes_hoy or not ya_hoy:
-                generado.append(_serializar_nota(f, ahora))
+                generado.append(_serializar_nota(f, ahora, correos_por_cuit))
         elif alerta == 'a_autorizar':
             ya_hoy = f['ultima_alerta_a_autorizar'] and f['ultima_alerta_a_autorizar'].date() == hoy
             if not solo_pendientes_hoy or not ya_hoy:
-                a_autorizar.append(_serializar_nota(f, ahora))
+                a_autorizar.append(_serializar_nota(f, ahora, correos_por_cuit))
         elif alerta == 'anular':
             ya_hoy = f['ultima_alerta_anular'] and f['ultima_alerta_anular'].date() == hoy
             if not solo_pendientes_hoy or not ya_hoy:
-                anular.append(_serializar_nota(f, ahora))
+                anular.append(_serializar_nota(f, ahora, correos_por_cuit))
     return {'generado': generado, 'a_autorizar': a_autorizar, 'anular': anular}
 
 
 def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
     """
-    Evalúa y envía hasta tres correos independientes (solo si hay notas que correspondan):
-    - 'generado': notas con > 5 días hábiles en estado "Generado"
-    - 'a_autorizar': notas con > 5 días hábiles en estado "P/Autorizar"
-    - 'anular': notas con > 10 días hábiles en estado "Autorizado"
+    Evalúa y envía:
+    1) Correos resumen generales (por categoría) a los destinatarios configurados:
+       - 'generado': notas con > 5 días hábiles en estado "Generado"
+       - 'a_autorizar': notas con > 5 días hábiles en estado "P/Autorizar"
+       - 'anular': notas con > 10 días hábiles en estado "Autorizado"
+    2) Un correo individual a cada solicitante (según su mail en el padrón) con
+       el listado de sus notas demoradas, estado y cantidad de días hábiles.
     Si `forzar=False`, evita reenviar en el mismo día alertas ya enviadas hoy.
     """
     ahora = ahora or db.ahora_ar()
@@ -1426,62 +1478,109 @@ def enviar_alertas(origen='sistema', forzar=False, ahora=None, _enviador=None):
         return {
             'ok': True,
             'enviados': 0,
+            'enviados_generales': 0,
+            'enviados_individuales': 0,
             'generado': 0,
             'a_autorizar': 0,
             'anular': 0,
             'mensaje': 'No hay notas pendientes de alerta para enviar en este momento.',
         }
 
-    if not destinatarios:
+    grupos = (
+        ('generado', pendientes['generado'], 'ultima_alerta_generado'),
+        ('a_autorizar', pendientes['a_autorizar'], 'ultima_alerta_a_autorizar'),
+        ('anular', pendientes['anular'], 'ultima_alerta_anular'),
+    )
+    por_mail = {}
+    for _, lista, col_marca in grupos:
+        for n in lista:
+            mail_sol = (n.get('solicitante_mail') or '').strip().lower()
+            if mail_sol:
+                por_mail.setdefault(mail_sol, []).append((n, col_marca))
+
+    if not destinatarios and not por_mail:
         raise ErrorNotasPedido('No hay destinatarios configurados para las alertas por mail.')
 
     enviador = _enviador or _enviar_smtp
-    enviados = 0
+    enviados_generales = 0
+    enviados_individuales = 0
     errores = []
     dest_txt = ', '.join(destinatarios)
     t = db.notas_de_pedido
     log_t = db.notas_pedido_alertas_log
+    marcadas_por_col = {
+        'ultima_alerta_generado': set(),
+        'ultima_alerta_a_autorizar': set(),
+        'ultima_alerta_anular': set(),
+    }
 
-    for tipo, lista, col_marca in (
-        ('generado', pendientes['generado'], 'ultima_alerta_generado'),
-        ('a_autorizar', pendientes['a_autorizar'], 'ultima_alerta_a_autorizar'),
-        ('anular', pendientes['anular'], 'ultima_alerta_anular'),
-    ):
-        if not lista:
-            continue
-        asunto, txt, html_body = _armar_correo(tipo, lista, ahora)
+    if destinatarios:
+        for tipo, lista, col_marca in grupos:
+            if not lista:
+                continue
+            asunto, txt, html_body = _armar_correo(tipo, lista, ahora)
+            try:
+                enviador(destinatarios, asunto, txt, html_body)
+                marcadas_por_col[col_marca].update(n['nro_nota'] for n in lista)
+                with db.engine.begin() as cx:
+                    cx.execute(log_t.insert().values(
+                        fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                        enviado_ok=True, detalle=asunto, origen=origen,
+                    ))
+                enviados_generales += 1
+            except Exception as e:
+                logger.error('Error enviando alerta %s: %s', tipo, e)
+                with db.engine.begin() as cx:
+                    cx.execute(log_t.insert().values(
+                        fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                        enviado_ok=False, detalle=str(e)[:500], origen=origen,
+                    ))
+                errores.append(f'{tipo}: {e}')
+
+    for mail_sol, items_usuario in por_mail.items():
+        notas_usuario = [n for n, _ in items_usuario]
+        asunto, txt, html_body = _armar_correo_individual(notas_usuario, ahora)
         try:
-            enviador(destinatarios, asunto, txt, html_body)
-            nros = [n['nro_nota'] for n in lista]
+            enviador([mail_sol], asunto, txt, html_body)
+            for n, col_marca in items_usuario:
+                marcadas_por_col[col_marca].add(n['nro_nota'])
             with db.engine.begin() as cx:
-                cx.execute(update(t).where(t.c.nro_nota.in_(nros)).values(**{col_marca: ahora}))
                 cx.execute(log_t.insert().values(
-                    fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                    fecha=ahora, tipo='individual', destinatarios=mail_sol, cantidad=len(notas_usuario),
                     enviado_ok=True, detalle=asunto, origen=origen,
                 ))
-            enviados += 1
+            enviados_individuales += 1
         except Exception as e:
-            logger.error('Error enviando alerta %s: %s', tipo, e)
+            logger.error('Error enviando alerta individual a %s: %s', mail_sol, e)
             with db.engine.begin() as cx:
                 cx.execute(log_t.insert().values(
-                    fecha=ahora, tipo=tipo, destinatarios=dest_txt, cantidad=len(lista),
+                    fecha=ahora, tipo='individual', destinatarios=mail_sol, cantidad=len(notas_usuario),
                     enviado_ok=False, detalle=str(e)[:500], origen=origen,
                 ))
-            errores.append(f'{tipo}: {e}')
+            errores.append(f'individual ({mail_sol}): {e}')
+
+    with db.engine.begin() as cx:
+        for col_marca, nros in marcadas_por_col.items():
+            if nros:
+                cx.execute(update(t).where(t.c.nro_nota.in_(sorted(nros))).values(**{col_marca: ahora}))
 
     if errores:
         raise ErrorNotasPedido('Error al enviar correo: ' + '; '.join(errores))
 
+    enviados = enviados_generales + enviados_individuales
     return {
         'ok': True,
         'enviados': enviados,
+        'enviados_generales': enviados_generales,
+        'enviados_individuales': enviados_individuales,
         'generado': len(pendientes['generado']),
         'a_autorizar': len(pendientes['a_autorizar']),
         'anular': len(pendientes['anular']),
         'destinatarios': destinatarios,
         'mensaje': (
             f"Se enviaron {enviados} correo(s) de alerta "
-            f"(Generado: {len(pendientes['generado'])}, P/Autorizar: {len(pendientes['a_autorizar'])}, "
+            f"({enviados_generales} resumen general, {enviados_individuales} individuales; "
+            f"Generado: {len(pendientes['generado'])}, P/Autorizar: {len(pendientes['a_autorizar'])}, "
             f"Autorizado: {len(pendientes['anular'])})."
         ),
     }
@@ -1497,6 +1596,7 @@ def historial_alertas(limite=30):
         'generado': 'Generado (>5 días hábiles)',
         'a_autorizar': 'P/Autorizar (>5 días hábiles)',
         'anular': 'Autorizado (>10 días hábiles)',
+        'individual': 'Aviso individual al solicitante',
     }
     return [{
         'fecha': f['fecha'].strftime('%d/%m/%Y %H:%M') if f['fecha'] else '',
