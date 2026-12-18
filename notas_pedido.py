@@ -661,15 +661,17 @@ def sincronizar_notas(notas, origen='bot', nombre_archivo=None):
             prev = existentes.get(nro)
 
             cuit_solicitante = normalizar_cuit(n.get('solicitante_cuit')) if n.get('solicitante_cuit') else None
-            solicitante_txt = nombres_por_nro.get(nro, '')
+            solicitante_txt = ''
             dni_nota = dnis_por_nro.get(nro)
             contacto = contactos_por_dni.get(dni_nota) if dni_nota else None
             if contacto:
                 if not cuit_solicitante:
                     cuit_solicitante = contacto['cuit']
                 solicitante_txt = f"{contacto['apellido']}, {contacto['nombre']}".strip(', ')
-            elif not solicitante_txt and dni_nota:
-                solicitante_txt = f'DNI {dni_nota}'
+            elif dni_nota:
+                solicitante_txt = dni_nota
+            elif nombres_por_nro.get(nro):
+                solicitante_txt = nombres_por_nro[nro]
 
             if prev is None:
                 fecha_cambio = fecha_est_reporte or ahora
@@ -1094,7 +1096,7 @@ def guardar_solicitantes(solicitantes, usuario):
                     cx.execute(
                         update(db.notas_de_pedido)
                         .where(
-                            (db.notas_de_pedido.c.solicitante == f"DNI {fila['dni']}")
+                            (db.notas_de_pedido.c.solicitante.in_([fila['dni'], f"DNI {fila['dni']}"]))
                             & (db.notas_de_pedido.c.solicitante_cuit.is_(None))
                         )
                         .values(

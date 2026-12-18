@@ -547,7 +547,7 @@ class TestGatekeeper(unittest.TestCase):
         self.assertEqual(listado['notas'][0]['solicitante_mail'], 'juan.creador@example.com')
 
         sin_padron = np_mod.listar_notas(busqueda='2026/001699')['notas'][0]
-        self.assertEqual(sin_padron['solicitante'], 'DNI 99999999')
+        self.assertEqual(sin_padron['solicitante'], '99999999')
         self.assertEqual(sin_padron['solicitante_mail'], '')
 
         # Al agregar luego al padrón, se completa automáticamente la nota pendiente
